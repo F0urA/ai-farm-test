@@ -45,6 +45,36 @@ Then `POST /api/v1/profiles/balanced/apply`, then `POST /api/v1/tasks` with type
 
 Details: [docs/en/deployment.md](docs/en/deployment.md), [docs/en/api.md](docs/en/api.md).
 
+## Current state
+
+Repository: [github.com/F0urA/ai-farm](https://github.com/F0urA/ai-farm), branch `main`. The 0.1.0 core is in Git. This is the control plane and three executors on a lab service, not a competition-ready farm.
+
+Verified:
+
+- On Windows, Python 3.12.10 and PostgreSQL 16.15: `27 passed, 1 skipped, 1 warning`. The live provider call was skipped because `LLM_BASE_URL` was unset. The local compatible server in `test_gateway.py` checks the LiteLLM protocol only. The warning is a LiteLLM `DeprecationWarning` about the event loop.
+- On Ubuntu 24.04, GitHub Actions job `pytest on Ubuntu` passed the same suite. Run: [actions/runs/48034504205](https://github.com/F0urA/ai-farm/actions/runs/48034504205).
+- The image in that run built. The base is `python:3.12-slim` (Debian). Compose PostgreSQL became healthy, and the `api` and `worker` containers reached Started.
+
+Not verified:
+
+- A live API response. From the GitHub Actions host, `curl http://127.0.0.1:8080/health` first got a connection reset, then connection refused for five minutes. Container logs were not collected: later `docker compose` commands also require `FARM_API_TOKEN`, and that variable was set only on the build step.
+- A full start on the lab Ubuntu host `192.168.76.133`. Sources are copied to `~/ai-farm`. Docker 29 and Compose 5.7 are installed. `docker compose up` did not finish, and the farm containers are not running there.
+- A run with a real model key.
+- Pause and resume of a full task through `PostgresSaver`. Cross-process resume was proven only on a small LangGraph and SqliteSaver.
+
+## Still to test and finish
+
+Close the startup gap before adding features.
+
+1. Make `docker compose up` on Ubuntu serve the API, with `GET /health` returning `ok`. Capture the `api` and `worker` logs and fix whatever leaves port 8080 closed.
+2. Fix the GitHub Actions check so `FARM_API_TOKEN` is present for every Compose step. Otherwise a failure has no logs and `docker compose down` fails too. Repeat the smoke test: the `synthetic` service, profiles, 401 without a token, the kill switch, and both processes running.
+3. One run with `LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_MODEL`. `test_live_provider_when_configured` is skipped on purpose. A chat subscription is not an API key.
+4. Pause a task at a step boundary and resume it after a new worker process through `PostgresSaver`, not only the SQLite spike.
+5. Applying a profile to an agent that is already running does not cancel its current task. Either implement that or keep it as an explicit limit and test it.
+6. Money budget. Token limits are enforced. A money cost is stored only when the provider returns one.
+7. Semgrep is not in the image and does not download rules. Add it only together with a local rule set.
+8. After Compose is stable: traffic agents whose collector stays up when the agent is disabled; RBAC instead of one token; an event stream; a UI. Kubernetes, a second agent framework, a vector store, and the LiteLLM proxy still wait for a separate decision.
+
 ## Tests on a development machine
 
 PostgreSQL 16 and Python 3.12.
