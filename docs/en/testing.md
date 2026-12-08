@@ -33,8 +33,10 @@ Skip: `tests/test_gateway.py::test_live_provider_when_configured`. Pytest reason
 - Profile `standby` disables agents.
 - LiteLLM calls a local compatible HTTP server and reads usage. That is not a live provider.
 
-## What was not run
+## What was not run on Windows
 
-`docker compose up`. There is no image. This machine has no Docker.
+Docker was not installed on the machine where this list was captured.
 
 No live model key was provided.
+
+Later, on Ubuntu `192.168.76.133`, the stack came up, `GET /health` returned `ok`, and pytest in the image reported `27 passed, 1 skipped, 1 warning`. Details are in `README.md`.

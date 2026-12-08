@@ -1,8 +1,8 @@
 # Next
 
-0.1.0 is the first-delivery core. The items below are not started.
+0.1.0 is the first-delivery core. On Ubuntu `192.168.76.133` the stack comes up, `/health` returns `ok`, and the control-plane smoke passed.
 
-1. Run `docker compose up` on the Linux VM and repeat the acceptance scenarios there.
+1. Re-run the GitHub Actions Compose job with the token set for the whole job.
 2. One live run with `LLM_BASE_URL`, as a test that is not skipped.
 3. Pause and resume of a full farm task through `PostgresSaver`, not only the SQLite spike.
 4. Local Semgrep rules with no network fetch. Put the binary in the image when a rule set exists.

@@ -17,6 +17,8 @@ from aifarm.domain.lifecycle import reconcile_start
 from aifarm.domain.schemas import Agent, Approval, Finding, Patch, Service, Task, Usage
 
 SCHEMA_SQL = (Path(__file__).with_name("schema.sql")).read_text(encoding="utf-8")
+# api and worker both migrate and seed at startup. One session lock covers both.
+SCHEMA_LOCK = 84261001
 
 
 def _json(value):
@@ -54,9 +56,19 @@ class FarmStore:
                 yield conn
 
     def migrate(self) -> None:
+        """Apply schema.sql. The lock keeps the api and worker from running DDL together."""
+
         with self.pool.connection() as conn:
-            conn.execute(SCHEMA_SQL)
-            conn.commit()
+            conn.execute("SELECT pg_advisory_lock(%s)", (SCHEMA_LOCK,))
+            try:
+                conn.execute(SCHEMA_SQL)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.execute("SELECT pg_advisory_unlock(%s)", (SCHEMA_LOCK,))
+                conn.commit()
 
     def reset(self) -> None:
         """Test helper. Drops rows and restores default flags."""

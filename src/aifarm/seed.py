@@ -11,10 +11,7 @@ from psycopg.errors import UniqueViolation
 from aifarm.config import Settings
 from aifarm.domain.schemas import Service
 from aifarm.services.manager import AgentManager
-from aifarm.storage.store import FarmStore
-
-# Held while api and worker seed the same database at startup.
-_SEED_LOCK = 84261001
+from aifarm.storage.store import SCHEMA_LOCK, FarmStore
 
 PACKAGE = Path(__file__).resolve().parent
 FIXED_TEST = ["python", "-m", "unittest", "discover", "-s", "tests", "-q"]
@@ -22,7 +19,7 @@ FIXED_TEST = ["python", "-m", "unittest", "discover", "-s", "tests", "-q"]
 
 def seed(store: FarmStore, settings: Settings) -> None:
     with store.pool.connection() as conn:
-        conn.execute("SELECT pg_advisory_lock(%s)", (_SEED_LOCK,))
+        conn.execute("SELECT pg_advisory_lock(%s)", (SCHEMA_LOCK,))
         conn.commit()
         try:
             _profiles(store)
@@ -31,7 +28,7 @@ def seed(store: FarmStore, settings: Settings) -> None:
             if settings.farm_token_limit is not None and store.get_flag("farm_token_limit") is None:
                 store.set_flag("farm_token_limit", settings.farm_token_limit)
         finally:
-            conn.execute("SELECT pg_advisory_unlock(%s)", (_SEED_LOCK,))
+            conn.execute("SELECT pg_advisory_unlock(%s)", (SCHEMA_LOCK,))
             conn.commit()
 
 

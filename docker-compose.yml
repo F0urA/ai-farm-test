@@ -16,6 +16,7 @@ services:
 
   api:
     build: .
+    restart: on-failure
     command: ["python", "-m", "aifarm", "api"]
     environment:
       DATABASE_URL: postgresql://aifarm:aifarm@postgres:5432/aifarm
@@ -35,6 +36,7 @@ services:
 
   worker:
     build: .
+    restart: on-failure
     command: ["python", "-m", "aifarm", "worker"]
     environment:
       DATABASE_URL: postgresql://aifarm:aifarm@postgres:5432/aifarm

@@ -18,12 +18,17 @@ from aifarm.worker import Worker, run_forever
 
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    log = logging.getLogger("aifarm")
     command = (argv or sys.argv)[1] if len(argv or sys.argv) > 1 else "api"
+    log.info("starting %s", command)
     settings = Settings.from_env()
     store = FarmStore(settings.database_url)
+    log.info("migrating schema")
     store.migrate()
+    log.info("seeding")
     seed(store, settings)
     if command == "api":
+        log.info("listening on %s:%s", settings.host, settings.port)
         uvicorn.run(create_app(settings, store), host=settings.host, port=settings.port)
         return
     if command == "worker":
