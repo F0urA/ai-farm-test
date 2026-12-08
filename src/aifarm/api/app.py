@@ -1,0 +1,329 @@
+"""REST control plane. It records intent. The worker performs it."""
+
+from __future__ import annotations
+
+import secrets
+from uuid import UUID
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, generate_latest
+from pydantic import BaseModel, Field
+from starlette.responses import Response
+
+from aifarm.config import Settings
+from aifarm.domain.enums import Command
+from aifarm.domain.errors import Conflict, FarmError, IllegalTransition, NotFound, PolicyDenied
+from aifarm.services.manager import CONFIG_FIELDS, AgentManager
+from aifarm.services.orchestrator import Orchestrator
+from aifarm.storage.store import FarmStore
+
+REQUESTS = Counter("aifarm_http_requests_total", "HTTP requests", ["method", "path", "status"])
+AGENTS = Gauge("aifarm_agents", "Agents by actual state", ["actual_state"])
+TASKS = Gauge("aifarm_tasks", "Tasks by status", ["status"])
+
+
+class AgentCreate(BaseModel):
+    name: str
+    type_key: str
+    description: str = ""
+    model: str | None = None
+    fallback_model: str | None = None
+    system_prompt: str = ""
+    tools: list[str] = Field(default_factory=list)
+    permissions: list[str] = Field(default_factory=list)
+    service_ids: list[str] = Field(default_factory=list)
+    accepted_task_types: list[str] = Field(default_factory=list)
+    priority: int = 0
+    token_limit: int = 4000
+    per_call_token_cap: int = 1024
+    budget_limit_micro: int = 0
+    timeout_seconds: int = 60
+    max_iterations: int = 4
+    max_parallel_tasks: int = 1
+    error_policy: str = "fail_task"
+    autonomy: str = "assisted"
+
+
+class AgentPatch(BaseModel):
+    description: str | None = None
+    model: str | None = None
+    fallback_model: str | None = None
+    system_prompt: str | None = None
+    tools: list[str] | None = None
+    permissions: list[str] | None = None
+    service_ids: list[str] | None = None
+    accepted_task_types: list[str] | None = None
+    priority: int | None = None
+    token_limit: int | None = None
+    per_call_token_cap: int | None = None
+    budget_limit_micro: int | None = None
+    timeout_seconds: int | None = None
+    max_iterations: int | None = None
+    max_parallel_tasks: int | None = None
+    error_policy: str | None = None
+    autonomy: str | None = None
+
+
+class CommandBody(BaseModel):
+    command: Command
+
+
+class CloneBody(BaseModel):
+    name: str
+
+
+class TaskCreate(BaseModel):
+    task_type: str
+    service_id: UUID | None = None
+    parent_id: UUID | None = None
+    priority: int = 0
+    input: dict = Field(default_factory=dict)
+    required_capabilities: list[str] = Field(default_factory=list)
+    depends_on: list[UUID] = Field(default_factory=list)
+    idempotency_key: str | None = None
+    token_limit: int | None = None
+
+
+class ReassignBody(BaseModel):
+    agent_id: UUID
+
+
+class AnalysisBody(BaseModel):
+    enabled: bool
+
+
+class ApprovalBody(BaseModel):
+    decision: str
+
+
+class ServiceCreate(BaseModel):
+    name: str
+    description: str = ""
+    stack: str = ""
+    root_path: str
+    test_command: list[str] = Field(default_factory=list)
+
+
+def create_app(settings: Settings, store: FarmStore) -> FastAPI:
+    app = FastAPI(title="AI Farm", version="0.1.0")
+    app.state.settings = settings
+    app.state.store = store
+
+    def authorized(authorization: str | None = Header(default=None)) -> None:
+        if authorization is None or not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="missing bearer token")
+        token = authorization.removeprefix("Bearer ").strip()
+        if not secrets.compare_digest(token, settings.api_token):
+            raise HTTPException(status_code=401, detail="invalid token")
+
+    def guard(method: str, path: str, status: int) -> None:
+        REQUESTS.labels(method=method, path=path, status=str(status)).inc()
+
+    @app.exception_handler(NotFound)
+    async def _missing(_, exc: NotFound):
+        return _error(404, str(exc))
+
+    @app.exception_handler(Conflict)
+    async def _conflict(_, exc: Conflict):
+        return _error(409, str(exc))
+
+    @app.exception_handler(IllegalTransition)
+    async def _illegal(_, exc: IllegalTransition):
+        return _error(409, str(exc))
+
+    @app.exception_handler(PolicyDenied)
+    async def _policy(_, exc: PolicyDenied):
+        return _error(403, str(exc))
+
+    @app.exception_handler(FarmError)
+    async def _farm(_, exc: FarmError):
+        return _error(400, str(exc))
+
+    @app.get("/health")
+    def health():
+        try:
+            store.get_flag("schema_version")
+        except Exception as exc:
+            return Response(content=f'{{"status":"db_error","detail":"{exc.__class__.__name__}"}}', status_code=503, media_type="application/json")
+        return {"status": "ok"}
+
+    @app.get("/metrics")
+    def metrics(_: None = Depends(authorized)):
+        _refresh_gauges(store)
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+    @app.get("/api/v1/agents", dependencies=[Depends(authorized)])
+    def list_agents():
+        return [_dump(agent) for agent in store.list_agents()]
+
+    @app.post("/api/v1/agents", dependencies=[Depends(authorized)])
+    def create_agent(body: AgentCreate):
+        agent = AgentManager(store).create(body.model_dump())
+        guard("POST", "/api/v1/agents", 200)
+        return _dump(agent)
+
+    @app.get("/api/v1/agents/{agent_id}", dependencies=[Depends(authorized)])
+    def get_agent(agent_id: UUID):
+        agent = store.get_agent(agent_id)
+        if agent is None or agent.deleted_at is not None:
+            raise NotFound(str(agent_id))
+        return _dump(agent)
+
+    @app.patch("/api/v1/agents/{agent_id}", dependencies=[Depends(authorized)])
+    def patch_agent(agent_id: UUID, body: AgentPatch):
+        fields = {key: value for key, value in body.model_dump().items() if value is not None and key in CONFIG_FIELDS}
+        return _dump(AgentManager(store).update(agent_id, fields))
+
+    @app.post("/api/v1/agents/{agent_id}/clone", dependencies=[Depends(authorized)])
+    def clone_agent(agent_id: UUID, body: CloneBody):
+        return _dump(AgentManager(store).clone(agent_id, body.name))
+
+    @app.post("/api/v1/agents/{agent_id}/commands", dependencies=[Depends(authorized)])
+    def command_agent(agent_id: UUID, body: CommandBody):
+        return _dump(AgentManager(store).command(agent_id, body.command))
+
+    @app.delete("/api/v1/agents/{agent_id}", dependencies=[Depends(authorized)])
+    def delete_agent(agent_id: UUID):
+        return _dump(AgentManager(store).delete(agent_id))
+
+    @app.get("/api/v1/tasks", dependencies=[Depends(authorized)])
+    def list_tasks():
+        return [_dump(task) for task in store.list_tasks()]
+
+    @app.post("/api/v1/tasks", dependencies=[Depends(authorized)])
+    def create_task(body: TaskCreate):
+        return _dump(Orchestrator(store).submit(body.model_dump(mode="json")))
+
+    @app.get("/api/v1/tasks/{task_id}", dependencies=[Depends(authorized)])
+    def get_task(task_id: UUID):
+        task = store.get_task(task_id)
+        if task is None:
+            raise NotFound(str(task_id))
+        return _dump(task)
+
+    @app.post("/api/v1/tasks/{task_id}/cancel", dependencies=[Depends(authorized)])
+    def cancel_task(task_id: UUID):
+        return _dump(Orchestrator(store).cancel(task_id))
+
+    @app.post("/api/v1/tasks/{task_id}/reassign", dependencies=[Depends(authorized)])
+    def reassign_task(task_id: UUID, body: ReassignBody):
+        return _dump(Orchestrator(store).reassign(task_id, body.agent_id))
+
+    @app.get("/api/v1/services", dependencies=[Depends(authorized)])
+    def list_services():
+        return [_dump(service) for service in store.list_services()]
+
+    @app.post("/api/v1/services", dependencies=[Depends(authorized)])
+    def create_service(body: ServiceCreate):
+        root = _checked_root(settings, body.root_path)
+        from aifarm.domain.schemas import Service
+        from uuid import uuid4
+
+        service = store.insert_service(
+            Service(
+                id=uuid4(),
+                name=body.name,
+                description=body.description,
+                stack=body.stack,
+                root_path=str(root),
+                test_command=body.test_command,
+            )
+        )
+        return _dump(service)
+
+    @app.post("/api/v1/services/{service_id}/analysis", dependencies=[Depends(authorized)])
+    def set_analysis(service_id: UUID, body: AnalysisBody):
+        service = store.get_service(service_id)
+        if service is None:
+            raise NotFound(str(service_id))
+        service.analysis_enabled = body.enabled
+        return _dump(store.save_service(service))
+
+    @app.get("/api/v1/profiles", dependencies=[Depends(authorized)])
+    def list_profiles():
+        return store.list_profiles()
+
+    @app.post("/api/v1/profiles/{name}/apply", dependencies=[Depends(authorized)])
+    def apply_profile(name: str):
+        return AgentManager(store).apply_profile(name)
+
+    @app.get("/api/v1/findings", dependencies=[Depends(authorized)])
+    def list_findings():
+        return [_dump(item) for item in store.list_findings()]
+
+    @app.get("/api/v1/patches", dependencies=[Depends(authorized)])
+    def list_patches():
+        return [_dump(item) for item in store.list_patches()]
+
+    @app.get("/api/v1/approvals", dependencies=[Depends(authorized)])
+    def list_approvals():
+        return [_dump(item) for item in store.list_approvals()]
+
+    @app.post("/api/v1/approvals/{approval_id}", dependencies=[Depends(authorized)])
+    def decide(approval_id: UUID, body: ApprovalBody):
+        return _dump(Orchestrator(store).decide(approval_id, body.decision))
+
+    @app.get("/api/v1/audit", dependencies=[Depends(authorized)])
+    def audit():
+        rows = store.list_audit()
+        for row in rows:
+            row["id"] = str(row["id"])
+        return rows
+
+    @app.get("/api/v1/control", dependencies=[Depends(authorized)])
+    def control():
+        return {
+            "kill_switch": bool(store.get_flag("kill_switch")),
+            "global_autonomy": store.get_flag("global_autonomy"),
+            "orchestration_mode": store.get_flag("orchestration_mode"),
+        }
+
+    @app.post("/api/v1/control/kill", dependencies=[Depends(authorized)])
+    def kill():
+        store.set_flag("kill_switch", True)
+        store.audit("operator", "control.kill", "farm", "kill_switch", {})
+        return {"kill_switch": True}
+
+    @app.post("/api/v1/control/resume", dependencies=[Depends(authorized)])
+    def resume():
+        store.set_flag("kill_switch", False)
+        store.audit("operator", "control.resume", "farm", "kill_switch", {})
+        return {"kill_switch": False}
+
+    return app
+
+
+def _dump(model) -> dict:
+    return model.model_dump(mode="json")
+
+
+def _error(status: int, detail: str) -> Response:
+    import json
+
+    return Response(json.dumps({"detail": detail}), status_code=status, media_type="application/json")
+
+
+def _checked_root(settings: Settings, raw: str):
+    path = __import__("pathlib").Path(raw).resolve()
+    for root in settings.allowed_roots:
+        try:
+            path.relative_to(root.resolve())
+            return path
+        except ValueError:
+            continue
+    if path in {root.resolve() for root in settings.allowed_roots}:
+        return path
+    raise PolicyDenied("service root is outside the allowed directories")
+
+
+def _refresh_gauges(store: FarmStore) -> None:
+    counts: dict[str, int] = {}
+    for agent in store.list_agents():
+        counts[agent.actual_state.value] = counts.get(agent.actual_state.value, 0) + 1
+    for state, count in counts.items():
+        AGENTS.labels(actual_state=state).set(count)
+    task_counts: dict[str, int] = {}
+    for task in store.list_tasks():
+        task_counts[task.status.value] = task_counts.get(task.status.value, 0) + 1
+    for status, count in task_counts.items():
+        TASKS.labels(status=status).set(count)

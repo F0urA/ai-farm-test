@@ -1,0 +1,15 @@
+name: traffic_monitoring
+description: Reserved profile. Traffic agents are not installed in this version, so code agents stay off.
+orchestration_mode: auto
+global_autonomy: advisory
+partial: true
+agents:
+  security_research:
+    count: 1
+    desired: DISABLED
+  patch_engineer:
+    count: 1
+    desired: DISABLED
+  patch_validator:
+    count: 1
+    desired: DISABLED

@@ -1,0 +1,16 @@
+name: balanced
+description: Research, patch, and validation together.
+orchestration_mode: auto
+global_autonomy: assisted
+agents:
+  security_research:
+    count: 1
+    desired: IDLE
+    token_limit: 8000
+  patch_engineer:
+    count: 1
+    desired: IDLE
+    token_limit: 8000
+  patch_validator:
+    count: 1
+    desired: IDLE

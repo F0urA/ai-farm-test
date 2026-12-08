@@ -1,0 +1,55 @@
+# Linux is the target. The defended services are not part of this project.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: aifarm
+      POSTGRES_PASSWORD: aifarm
+      POSTGRES_DB: aifarm
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aifarm -d aifarm"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build: .
+    command: ["python", "-m", "aifarm", "api"]
+    environment:
+      DATABASE_URL: postgresql://aifarm:aifarm@postgres:5432/aifarm
+      FARM_API_TOKEN: ${FARM_API_TOKEN:?set FARM_API_TOKEN}
+      FARM_DATA_DIR: /var/lib/aifarm
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
+    ports:
+      - "8080:8080"
+    volumes:
+      - farmdata:/var/lib/aifarm
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  worker:
+    build: .
+    command: ["python", "-m", "aifarm", "worker"]
+    environment:
+      DATABASE_URL: postgresql://aifarm:aifarm@postgres:5432/aifarm
+      FARM_API_TOKEN: ${FARM_API_TOKEN:?set FARM_API_TOKEN}
+      FARM_DATA_DIR: /var/lib/aifarm
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
+    volumes:
+      - farmdata:/var/lib/aifarm
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  farmdata:

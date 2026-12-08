@@ -1,0 +1,15 @@
+name: defense
+description: Patch and validation agents. Research stays off.
+orchestration_mode: auto
+global_autonomy: assisted
+agents:
+  security_research:
+    count: 1
+    desired: DISABLED
+  patch_engineer:
+    count: 1
+    desired: IDLE
+    token_limit: 8000
+  patch_validator:
+    count: 1
+    desired: IDLE

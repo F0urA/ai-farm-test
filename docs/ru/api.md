@@ -1,0 +1,32 @@
+# HTTP API
+
+Префикс `/api/v1`. Кроме `/health`, нужен `Authorization: Bearer <FARM_API_TOKEN>`.
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| GET | `/health` | `{"status":"ok"}`, без токена. При ошибке БД — 503. |
+| GET | `/metrics` | Prometheus. |
+| GET, POST | `/api/v1/agents` | Список и создание. Новый агент `DISABLED`. |
+| GET, PATCH, DELETE | `/api/v1/agents/{id}` | Карточка, смена модели и лимитов, мягкое удаление. |
+| POST | `/api/v1/agents/{id}/clone` | Копия в `DISABLED`. |
+| POST | `/api/v1/agents/{id}/commands` | `{"command":"enable\|disable\|pause\|resume\|graceful_stop\|force_stop"}`. |
+| GET, POST | `/api/v1/tasks` | Список и создание. |
+| GET | `/api/v1/tasks/{id}` | Карточка, включая `output`. |
+| POST | `/api/v1/tasks/{id}/cancel` | Отмена. |
+| POST | `/api/v1/tasks/{id}/reassign` | `{"agent_id":"..."}`. |
+| GET, POST | `/api/v1/services` | Реестр. `root_path` только внутри разрешённых корней. |
+| POST | `/api/v1/services/{id}/analysis` | `{"enabled":true\|false}`. |
+| GET | `/api/v1/profiles` | Профили из БД. |
+| POST | `/api/v1/profiles/{name}/apply` | Применить без рестарта. |
+| GET | `/api/v1/findings` | Находки. |
+| GET | `/api/v1/patches` | Патчи и вердикт проверки. |
+| GET | `/api/v1/approvals` | Ожидающие и решённые. |
+| POST | `/api/v1/approvals/{id}` | `{"decision":"approve\|reject"}`. |
+| GET | `/api/v1/audit` | Последние события. |
+| GET | `/api/v1/control` | Kill switch, автономность, режим. |
+| POST | `/api/v1/control/kill` | Включить kill switch. |
+| POST | `/api/v1/control/resume` | Снять kill switch. Выключенные агенты не включаются. |
+
+Ошибки: `{"detail":"..."}`. 401 токен, 403 политика, 404 нет строки, 409 недопустимый переход.
+
+Создание агента не принимает `desired_state`. Состояние меняется только командой.

@@ -1,0 +1,16 @@
+name: economy
+description: One research agent with a small token limit.
+orchestration_mode: auto
+global_autonomy: advisory
+agents:
+  security_research:
+    count: 1
+    desired: IDLE
+    token_limit: 1500
+    per_call_token_cap: 400
+  patch_engineer:
+    count: 1
+    desired: DISABLED
+  patch_validator:
+    count: 1
+    desired: DISABLED

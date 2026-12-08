@@ -1,0 +1,5 @@
+name: manual
+description: Operator creates every follow-up. The farm does not enqueue patch tasks.
+orchestration_mode: manual
+global_autonomy: assisted
+agents: {}

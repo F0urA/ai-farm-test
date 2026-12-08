@@ -1,0 +1,92 @@
+name: ubuntu-deploy
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  pytest:
+    name: pytest on Ubuntu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: aifarm
+          POSTGRES_PASSWORD: aifarm
+          POSTGRES_DB: aifarm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aifarm -d aifarm"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - name: Install git and the package
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends git
+          python -m pip install -c requirements.lock -e ".[dev]"
+      - name: Run tests
+        env:
+          DATABASE_URL: postgresql://aifarm:aifarm@127.0.0.1:5432/aifarm
+        run: python -m pytest --tb=short
+
+  compose:
+    name: Compose on Ubuntu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the stack
+        env:
+          FARM_API_TOKEN: ci-test-token
+        run: docker compose up --build -d
+      - name: Wait until the API answers
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/health; then
+              echo
+              exit 0
+            fi
+            sleep 5
+          done
+          docker compose ps
+          docker compose logs --no-color
+          exit 1
+      - name: Smoke the control plane
+        env:
+          FARM_API_TOKEN: ci-test-token
+        run: |
+          set -euo pipefail
+          docker compose ps --status running --services | grep -qx api
+          docker compose ps --status running --services | grep -qx worker
+          docker compose ps --status running --services | grep -qx postgres
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/v1/agents)" = "401"
+          curl -fsS -H "Authorization: Bearer ${FARM_API_TOKEN}" http://127.0.0.1:8080/api/v1/services -o /tmp/services.json
+          curl -fsS -H "Authorization: Bearer ${FARM_API_TOKEN}" http://127.0.0.1:8080/api/v1/profiles -o /tmp/profiles.json
+          python3 - <<'PY'
+          import json
+          services = json.load(open("/tmp/services.json", encoding="utf-8"))
+          profiles = {item["name"] for item in json.load(open("/tmp/profiles.json", encoding="utf-8"))}
+          assert any(item["name"] == "synthetic" for item in services)
+          assert {"standby", "balanced", "manual"} <= profiles
+          PY
+          curl -fsS -X POST -H "Authorization: Bearer ${FARM_API_TOKEN}" http://127.0.0.1:8080/api/v1/control/kill
+          curl -fsS -X POST -H "Authorization: Bearer ${FARM_API_TOKEN}" http://127.0.0.1:8080/api/v1/control/resume
+          curl -fsS http://127.0.0.1:8080/health
+      - name: Show logs when the smoke fails
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v

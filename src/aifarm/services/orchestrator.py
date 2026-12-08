@@ -1,0 +1,189 @@
+"""Task intake and follow-ups. This module does not call a model."""
+
+from __future__ import annotations
+
+from uuid import UUID, uuid4
+
+from aifarm.domain.enums import Autonomy, FindingStatus, PatchStatus, TaskStatus
+from aifarm.domain.errors import Conflict, NotFound, PolicyDenied
+from aifarm.domain.schemas import Approval, Finding, Patch, Task
+from aifarm.services.followups import research_followup, validation_followup
+from aifarm.storage.store import FarmStore
+
+
+class Orchestrator:
+    def __init__(self, store: FarmStore) -> None:
+        self.store = store
+
+    def submit(self, fields: dict) -> Task:
+        if self.store.kill_switch():
+            raise PolicyDenied("kill switch is on")
+        service_id = fields.get("service_id")
+        if service_id is not None:
+            service = self.store.get_service(UUID(str(service_id)))
+            if service is None:
+                raise NotFound("service")
+            if not service.analysis_enabled:
+                raise PolicyDenied("analysis is disabled for this service")
+        task = Task(
+            id=uuid4(),
+            parent_id=_uuid(fields.get("parent_id")),
+            service_id=_uuid(service_id),
+            task_type=fields["task_type"],
+            priority=int(fields.get("priority", 0)),
+            status=TaskStatus.PENDING,
+            required_capabilities=list(fields.get("required_capabilities") or [fields["task_type"]]),
+            input=dict(fields.get("input") or {}),
+            idempotency_key=fields.get("idempotency_key"),
+        )
+        if "token_limit" not in task.input and fields.get("token_limit"):
+            task.input["token_limit"] = int(fields["token_limit"])
+        saved = self.store.create_task(task, depends_on=_uuid_list(fields.get("depends_on")))
+        self.store.audit("operator", "task.create", "task", str(saved.id), {"type": saved.task_type})
+        return saved
+
+    def cancel(self, task_id: UUID) -> Task:
+        task = self._task(task_id)
+        if task.status in {TaskStatus.SUCCEEDED, TaskStatus.CANCELLED}:
+            raise Conflict(f"task is {task.status.value}")
+        self.store.request_cancel(task_id)
+        if task.status in {TaskStatus.PENDING, TaskStatus.AWAITING_APPROVAL, TaskStatus.PAUSED}:
+            self.store.finish_task(task_id, status=TaskStatus.CANCELLED, output=task.output, error="cancelled")
+        self.store.audit("operator", "task.cancel", "task", str(task_id), {})
+        return self._task(task_id)
+
+    def reassign(self, task_id: UUID, agent_id: UUID) -> Task:
+        task = self._task(task_id)
+        if task.status not in {TaskStatus.PENDING, TaskStatus.PAUSED, TaskStatus.INTERRUPTED, TaskStatus.FAILED}:
+            raise Conflict("stop the task before reassigning it")
+        agent = self.store.get_agent(agent_id)
+        if agent is None or agent.deleted_at is not None:
+            raise NotFound("agent")
+        if task.task_type not in agent.accepted_task_types:
+            raise Conflict("agent does not accept this task type")
+        if agent.desired_state.value == "DISABLED":
+            raise Conflict("agent is disabled")
+        saved = self.store.set_task_status(task_id, TaskStatus.PENDING, assigned_agent_id=agent_id)
+        self.store.audit("operator", "task.reassign", "task", str(task_id), {"agent_id": str(agent_id)})
+        return saved
+
+    def on_success(self, task: Task, output: dict) -> Task | None:
+        mode = str(self.store.get_flag("orchestration_mode") or "auto")
+        global_mode = Autonomy(str(self.store.get_flag("global_autonomy") or "assisted"))
+        if task.task_type == "research_service":
+            finding_body = output.get("finding")
+            if not isinstance(finding_body, dict):
+                return None
+            finding = self._store_finding(task, finding_body)
+            agent = self.store.get_agent(task.assigned_agent_id) if task.assigned_agent_id else None
+            agent_mode = agent.autonomy if agent else Autonomy.ADVISORY
+            spec = research_followup(
+                parent_id=task.id,
+                service_id=task.service_id,
+                finding={**finding_body, "id": str(finding.id), "token_limit": task.input.get("token_limit", 4000)},
+                global_mode=global_mode,
+                agent_mode=agent_mode,
+                orchestration_mode=mode,
+            )
+            if spec is None:
+                return None
+            return self._insert_followup(spec)
+        if task.task_type == "prepare_patch" and output.get("worktree"):
+            patch = record_patch(
+                self.store,
+                task=task,
+                finding_id=_uuid(output.get("finding_id")),
+                worktree=str(output["worktree"]),
+                diff=str(output.get("diff") or ""),
+            )
+            spec = validation_followup(
+                parent_id=task.id,
+                service_id=task.service_id,
+                patch_id=patch.id,
+                worktree=str(output["worktree"]),
+            )
+            return self._insert_followup(spec)
+        return None
+
+    def decide(self, approval_id: UUID, decision: str) -> Task:
+        approval = self.store.get_approval(approval_id)
+        if approval is None:
+            raise NotFound("approval")
+        if approval.status != "pending":
+            raise Conflict("approval is already decided")
+        if decision not in {"approve", "reject"}:
+            raise Conflict("decision must be approve or reject")
+        approval.status = "approved" if decision == "approve" else "rejected"
+        self.store.save_approval(approval)
+        if decision == "approve":
+            saved = self.store.set_task_status(approval.task_id, TaskStatus.PENDING)
+        else:
+            task = self._task(approval.task_id)
+            self.store.finish_task(task.id, status=TaskStatus.CANCELLED, output=task.output, error="approval_rejected")
+            saved = self._task(approval.task_id)
+        self.store.audit("operator", f"approval.{decision}", "approval", str(approval_id), {})
+        return saved
+
+    def _task(self, task_id: UUID) -> Task:
+        task = self.store.get_task(task_id)
+        if task is None:
+            raise NotFound(str(task_id))
+        return task
+
+    def _store_finding(self, task: Task, body: dict) -> Finding:
+        finding = Finding(
+            id=uuid4(),
+            task_id=task.id,
+            service_id=task.service_id,
+            status=FindingStatus(body["status"]),
+            location=str(body["location"]),
+            root_cause=str(body["root_cause"]),
+            evidence=str(body["evidence"]),
+            severity=str(body["severity"]),
+            confidence=float(body["confidence"]),
+            recommendation=str(body["recommendation"]),
+        )
+        return self.store.insert_finding(finding)
+
+    def _insert_followup(self, spec: dict) -> Task:
+        task = Task(
+            id=uuid4(),
+            parent_id=spec["parent_id"],
+            service_id=spec["service_id"],
+            task_type=spec["task_type"],
+            status=spec["status"],
+            required_capabilities=spec["required_capabilities"],
+            input=spec["input"],
+            idempotency_key=spec["idempotency_key"],
+        )
+        saved = self.store.create_task(task, depends_on=spec["depends_on"])
+        if spec["needs_approval"] and saved.status is TaskStatus.AWAITING_APPROVAL:
+            self.store.insert_approval(
+                Approval(id=uuid4(), task_id=saved.id, status="pending", reason="supervised mode")
+            )
+        return saved
+
+
+def record_patch(store: FarmStore, *, task: Task, finding_id: UUID | None, worktree: str, diff: str) -> Patch:
+    patch = Patch(
+        id=uuid4(),
+        finding_id=finding_id,
+        task_id=task.id,
+        service_id=task.service_id,
+        worktree_path=worktree,
+        diff=diff,
+        status=PatchStatus.DRAFT,
+    )
+    return store.insert_patch(patch)
+
+
+def _uuid(value) -> UUID | None:
+    if value in (None, ""):
+        return None
+    return value if isinstance(value, UUID) else UUID(str(value))
+
+
+def _uuid_list(value) -> list[UUID]:
+    if not value:
+        return []
+    return [_uuid(item) for item in value]

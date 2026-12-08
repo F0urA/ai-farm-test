@@ -1,0 +1,14 @@
+name: standby
+description: API and database stay up. Every specialized agent is disabled.
+orchestration_mode: auto
+global_autonomy: advisory
+agents:
+  security_research:
+    count: 1
+    desired: DISABLED
+  patch_engineer:
+    count: 1
+    desired: DISABLED
+  patch_validator:
+    count: 1
+    desired: DISABLED

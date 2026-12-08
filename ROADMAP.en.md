@@ -1,0 +1,16 @@
+# Next
+
+0.1.0 is the first-delivery core. The items below are not started.
+
+1. Run `docker compose up` on the Linux VM and repeat the acceptance scenarios there.
+2. One live run with `LLM_BASE_URL`, as a test that is not skipped.
+3. Pause and resume of a full farm task through `PostgresSaver`, not only the SQLite spike.
+4. Local Semgrep rules with no network fetch. Put the binary in the image when a rule set exists.
+5. Traffic agents. Collection (Tulip or another tool) stays a process outside the agent: disabling the agent does not stop it.
+6. Correlation and defensive rules only after an operator approval.
+7. RBAC instead of one token.
+8. An event stream over WebSocket or SSE.
+9. A UI after the API stops changing every week.
+10. Review-quality evaluation on Cybench or NYU CTF Bench, as a separate loop, not a core dependency.
+
+Not planned without a separate decision: Kubernetes, a second agent framework, a vector database, the LiteLLM proxy, embedding PentestGPT or Buttercup.

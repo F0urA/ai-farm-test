@@ -1,0 +1,911 @@
+"""PostgreSQL store. Queue claims use FOR UPDATE SKIP LOCKED."""
+
+from __future__ import annotations
+
+import json
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+from uuid import UUID, uuid4
+
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+
+from aifarm.domain.enums import ActualState, DesiredState, TaskStatus
+from aifarm.domain.lifecycle import reconcile_start
+from aifarm.domain.schemas import Agent, Approval, Finding, Patch, Service, Task, Usage
+
+SCHEMA_SQL = (Path(__file__).with_name("schema.sql")).read_text(encoding="utf-8")
+
+
+def _json(value):
+    return Jsonb(value)
+
+
+def _loads(value, default):
+    """psycopg already decodes jsonb. Only parse a raw JSON document left as text."""
+
+    if value is None:
+        return default
+    if isinstance(value, str) and value[:1] in "[{":
+        return json.loads(value)
+    return value
+
+
+class FarmStore:
+    def __init__(self, database_url: str, *, min_size: int = 1, max_size: int = 8) -> None:
+        self.database_url = database_url
+        self.pool = ConnectionPool(
+            database_url,
+            min_size=min_size,
+            max_size=max_size,
+            kwargs={"row_factory": dict_row},
+            open=True,
+        )
+
+    def close(self) -> None:
+        self.pool.close()
+
+    @contextmanager
+    def tx(self) -> Iterator:
+        with self.pool.connection() as conn:
+            with conn.transaction():
+                yield conn
+
+    def migrate(self) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(SCHEMA_SQL)
+            conn.commit()
+
+    def reset(self) -> None:
+        """Test helper. Drops rows and restores default flags."""
+
+        with self.tx() as conn:
+            conn.execute(
+                """
+                TRUNCATE budget_ledger, audit_events, approvals, artifacts, patches,
+                         findings, task_dependencies, tasks, agent_config_versions,
+                         agents, services, farm_profiles, control_flags
+                RESTART IDENTITY CASCADE
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO control_flags (key, value) VALUES
+                    ('kill_switch', 'false'),
+                    ('global_autonomy', '"assisted"'),
+                    ('orchestration_mode', '"auto"'),
+                    ('schema_version', '{"version": 1}')
+                """
+            )
+
+    def get_flag(self, key: str):
+        with self.tx() as conn:
+            row = conn.execute("SELECT value FROM control_flags WHERE key = %s", (key,)).fetchone()
+        if row is None:
+            return None
+        return _loads(row["value"], None)
+
+    def set_flag(self, key: str, value) -> None:
+        with self.tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO control_flags (key, value, updated_at)
+                VALUES (%s, %s, now())
+                ON CONFLICT (key) DO UPDATE
+                SET value = EXCLUDED.value, updated_at = now()
+                """,
+                (key, _json(value)),
+            )
+
+    def kill_switch(self) -> bool:
+        return bool(self.get_flag("kill_switch"))
+
+    def audit(self, actor: str, action: str, entity_type: str, entity_id: str, detail: dict | None = None) -> None:
+        with self.tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO audit_events (id, actor, action, entity_type, entity_id, detail)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                (uuid4(), actor, action, entity_type, entity_id, _json(detail or {})),
+            )
+
+    def list_audit(self, limit: int = 100) -> list[dict]:
+        with self.tx() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, actor, action, entity_type, entity_id, detail, created_at
+                FROM audit_events ORDER BY created_at DESC LIMIT %s
+                """,
+                (limit,),
+            ).fetchall()
+        return list(rows)
+
+    def insert_service(self, service: Service) -> Service:
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO services (id, name, description, stack, root_path, test_command, analysis_enabled)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                RETURNING *
+                """,
+                (
+                    service.id,
+                    service.name,
+                    service.description,
+                    service.stack,
+                    service.root_path,
+                    _json(service.test_command),
+                    service.analysis_enabled,
+                ),
+            ).fetchone()
+        return _service(row)
+
+    def get_service(self, service_id: UUID) -> Service | None:
+        with self.tx() as conn:
+            row = conn.execute("SELECT * FROM services WHERE id = %s", (service_id,)).fetchone()
+        return _service(row) if row else None
+
+    def get_service_by_name(self, name: str) -> Service | None:
+        with self.tx() as conn:
+            row = conn.execute("SELECT * FROM services WHERE name = %s", (name,)).fetchone()
+        return _service(row) if row else None
+
+    def list_services(self) -> list[Service]:
+        with self.tx() as conn:
+            rows = conn.execute("SELECT * FROM services ORDER BY name").fetchall()
+        return [_service(row) for row in rows]
+
+    def save_service(self, service: Service) -> Service:
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                UPDATE services
+                SET description = %s, stack = %s, root_path = %s, test_command = %s,
+                    analysis_enabled = %s, updated_at = now()
+                WHERE id = %s
+                RETURNING *
+                """,
+                (
+                    service.description,
+                    service.stack,
+                    service.root_path,
+                    _json(service.test_command),
+                    service.analysis_enabled,
+                    service.id,
+                ),
+            ).fetchone()
+        return _service(row)
+
+    def insert_agent(self, agent: Agent) -> Agent:
+        with self.tx() as conn:
+            row = self._insert_agent(conn, agent)
+            self._insert_version(conn, row["id"], 1, _agent(row))
+        return _agent(row)
+
+    def get_agent(self, agent_id: UUID) -> Agent | None:
+        with self.tx() as conn:
+            row = conn.execute("SELECT * FROM agents WHERE id = %s", (agent_id,)).fetchone()
+        return _agent(row) if row else None
+
+    def list_agents(self, *, include_deleted: bool = False) -> list[Agent]:
+        sql = "SELECT * FROM agents"
+        if not include_deleted:
+            sql += " WHERE deleted_at IS NULL"
+        sql += " ORDER BY created_at, name"
+        with self.tx() as conn:
+            rows = conn.execute(sql).fetchall()
+        return [_agent(row) for row in rows]
+
+    def save_agent(self, agent: Agent, *, bump_config: bool = False) -> Agent:
+        with self.tx() as conn:
+            version = agent.config_version + (1 if bump_config else 0)
+            row = conn.execute(
+                """
+                UPDATE agents SET
+                    name = %s, description = %s, desired_state = %s, actual_state = %s,
+                    model = %s, fallback_model = %s, system_prompt = %s, tools = %s,
+                    permissions = %s, service_ids = %s, accepted_task_types = %s,
+                    priority = %s, token_limit = %s, per_call_token_cap = %s,
+                    budget_limit_micro = %s, timeout_seconds = %s, max_iterations = %s,
+                    max_parallel_tasks = %s, error_policy = %s, autonomy = %s,
+                    config_version = %s, deleted_at = %s, updated_at = now()
+                WHERE id = %s
+                RETURNING *
+                """,
+                (
+                    agent.name,
+                    agent.description,
+                    agent.desired_state.value,
+                    agent.actual_state.value,
+                    agent.model,
+                    agent.fallback_model,
+                    agent.system_prompt,
+                    _json(agent.tools),
+                    _json(agent.permissions),
+                    _json(agent.service_ids),
+                    _json(agent.accepted_task_types),
+                    agent.priority,
+                    agent.token_limit,
+                    agent.per_call_token_cap,
+                    agent.budget_limit_micro,
+                    agent.timeout_seconds,
+                    agent.max_iterations,
+                    agent.max_parallel_tasks,
+                    agent.error_policy,
+                    agent.autonomy.value,
+                    version,
+                    agent.deleted_at,
+                    agent.id,
+                ),
+            ).fetchone()
+            saved = _agent(row)
+            if bump_config:
+                self._insert_version(conn, saved.id, saved.config_version, saved)
+        return saved
+
+    def list_config_versions(self, agent_id: UUID) -> list[dict]:
+        with self.tx() as conn:
+            rows = conn.execute(
+                """
+                SELECT version, body, created_at FROM agent_config_versions
+                WHERE agent_id = %s ORDER BY version
+                """,
+                (agent_id,),
+            ).fetchall()
+        return list(rows)
+
+    def agents_by_type(self, type_key: str) -> list[Agent]:
+        with self.tx() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM agents
+                WHERE type_key = %s AND deleted_at IS NULL
+                ORDER BY created_at
+                """,
+                (type_key,),
+            ).fetchall()
+        return [_agent(row) for row in rows]
+
+    def reconcile_agents(self) -> None:
+        with self.tx() as conn:
+            rows = conn.execute("SELECT id, desired_state FROM agents WHERE deleted_at IS NULL").fetchall()
+            for row in rows:
+                actual = reconcile_start(DesiredState(row["desired_state"]))
+                conn.execute(
+                    "UPDATE agents SET actual_state = %s, updated_at = now() WHERE id = %s",
+                    (actual.value, row["id"]),
+                )
+
+    def interrupt_inflight(self, reason: str) -> int:
+        with self.tx() as conn:
+            rows = conn.execute(
+                """
+                UPDATE tasks
+                SET status = 'interrupted', error = %s, finished_at = now(), updated_at = now(),
+                    lease_expires_at = NULL
+                WHERE status IN ('claimed', 'running')
+                RETURNING id
+                """,
+                (reason,),
+            ).fetchall()
+        return len(rows)
+
+    def create_task(self, task: Task, depends_on: list[UUID] | None = None) -> Task:
+        depends_on = depends_on or []
+        if task.idempotency_key:
+            existing = self.get_task_by_key(task.idempotency_key)
+            if existing is not None:
+                return existing
+        try:
+            with self.tx() as conn:
+                row = conn.execute(
+                    """
+                    INSERT INTO tasks (
+                        id, parent_id, service_id, task_type, priority, status, assigned_agent_id,
+                        required_capabilities, input, output, evidence, confidence, idempotency_key
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    )
+                    RETURNING *
+                    """,
+                    (
+                        task.id,
+                        task.parent_id,
+                        task.service_id,
+                        task.task_type,
+                        task.priority,
+                        task.status.value,
+                        task.assigned_agent_id,
+                        _json(task.required_capabilities),
+                        _json(task.input),
+                        _json(task.output),
+                        _json(task.evidence),
+                        task.confidence,
+                        task.idempotency_key,
+                    ),
+                ).fetchone()
+                for dep in depends_on:
+                    conn.execute(
+                        """
+                        INSERT INTO task_dependencies (task_id, depends_on_id)
+                        VALUES (%s, %s) ON CONFLICT DO NOTHING
+                        """,
+                        (task.id, dep),
+                    )
+        except Exception as exc:
+            if task.idempotency_key and "tasks_idempotency_uq" in str(exc):
+                found = self.get_task_by_key(task.idempotency_key)
+                if found is not None:
+                    return found
+            raise
+        return _task(row)
+
+    def get_task(self, task_id: UUID) -> Task | None:
+        with self.tx() as conn:
+            row = conn.execute("SELECT * FROM tasks WHERE id = %s", (task_id,)).fetchone()
+        return _task(row) if row else None
+
+    def get_task_by_key(self, key: str) -> Task | None:
+        with self.tx() as conn:
+            row = conn.execute("SELECT * FROM tasks WHERE idempotency_key = %s", (key,)).fetchone()
+        return _task(row) if row else None
+
+    def list_tasks(self) -> list[Task]:
+        with self.tx() as conn:
+            rows = conn.execute("SELECT * FROM tasks ORDER BY created_at").fetchall()
+        return [_task(row) for row in rows]
+
+    def save_task_output(self, task_id: UUID, output: dict) -> None:
+        with self.tx() as conn:
+            conn.execute(
+                "UPDATE tasks SET output = %s, updated_at = now() WHERE id = %s",
+                (_json(output), task_id),
+            )
+
+    def request_cancel(self, task_id: UUID) -> None:
+        with self.tx() as conn:
+            conn.execute(
+                "UPDATE tasks SET cancel_requested = TRUE, updated_at = now() WHERE id = %s",
+                (task_id,),
+            )
+
+    def running_task_for_agent(self, agent_id: UUID) -> Task | None:
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM tasks
+                WHERE assigned_agent_id = %s AND status IN ('claimed', 'running', 'paused')
+                ORDER BY started_at DESC NULLS LAST
+                LIMIT 1
+                """,
+                (agent_id,),
+            ).fetchone()
+        return _task(row) if row else None
+
+    def count_busy(self, agent_id: UUID) -> int:
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                SELECT count(*) AS n FROM tasks
+                WHERE assigned_agent_id = %s AND status IN ('claimed', 'running')
+                """,
+                (agent_id,),
+            ).fetchone()
+        return int(row["n"])
+
+    def claim_next(self, agent_id: UUID, lease_seconds: int, *, local_busy: int = 0) -> Task | None:
+        """Claim one pending task for this agent, or return None. Safe across workers."""
+
+        with self.tx() as conn:
+            if self._flag_in_tx(conn, "kill_switch") is True:
+                return None
+            agent_row = conn.execute(
+                "SELECT * FROM agents WHERE id = %s FOR UPDATE",
+                (agent_id,),
+            ).fetchone()
+            if agent_row is None or agent_row["deleted_at"] is not None:
+                return None
+            if agent_row["desired_state"] != DesiredState.IDLE.value:
+                return None
+            if agent_row["actual_state"] != ActualState.IDLE.value:
+                return None
+            busy = conn.execute(
+                """
+                SELECT count(*) AS n FROM tasks
+                WHERE assigned_agent_id = %s AND status IN ('claimed', 'running')
+                """,
+                (agent_id,),
+            ).fetchone()
+            if int(busy["n"]) + local_busy >= int(agent_row["max_parallel_tasks"]):
+                return None
+            row = conn.execute(
+                """
+                WITH next_task AS (
+                    SELECT t.id
+                    FROM tasks t
+                    WHERE t.status = 'pending'
+                      AND t.cancel_requested = FALSE
+                      AND (t.assigned_agent_id IS NULL OR t.assigned_agent_id = %s)
+                      AND t.task_type IN (
+                          SELECT jsonb_array_elements_text(%s::jsonb)
+                      )
+                      AND (
+                          t.service_id IS NULL
+                          OR EXISTS (
+                              SELECT 1 FROM services s
+                              WHERE s.id = t.service_id AND s.analysis_enabled = TRUE
+                          )
+                      )
+                      AND (
+                          jsonb_array_length(%s::jsonb) = 0
+                          OR t.service_id::text IN (
+                              SELECT jsonb_array_elements_text(%s::jsonb)
+                          )
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM jsonb_array_elements_text(t.required_capabilities) AS cap(value)
+                          WHERE cap.value NOT IN (
+                              SELECT jsonb_array_elements_text(%s::jsonb)
+                              UNION
+                              SELECT jsonb_array_elements_text(%s::jsonb)
+                          )
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM task_dependencies d
+                          JOIN tasks dep ON dep.id = d.depends_on_id
+                          WHERE d.task_id = t.id AND dep.status <> 'succeeded'
+                      )
+                    ORDER BY t.priority DESC, t.created_at ASC
+                    FOR UPDATE OF t SKIP LOCKED
+                    LIMIT 1
+                )
+                UPDATE tasks
+                SET status = 'running',
+                    assigned_agent_id = %s,
+                    started_at = COALESCE(started_at, now()),
+                    lease_expires_at = now() + make_interval(secs => %s),
+                    updated_at = now()
+                WHERE id IN (SELECT id FROM next_task)
+                RETURNING *
+                """,
+                (
+                    agent_id,
+                    _json(agent_row["accepted_task_types"]),
+                    _json(agent_row["service_ids"]),
+                    _json(agent_row["service_ids"]),
+                    _json(agent_row["accepted_task_types"]),
+                    _json(agent_row["permissions"]),
+                    agent_id,
+                    lease_seconds,
+                ),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute(
+                """
+                UPDATE agents SET actual_state = 'RUNNING', updated_at = now()
+                WHERE id = %s AND actual_state = 'IDLE'
+                """,
+                (agent_id,),
+            )
+        return _task(row)
+
+    def renew_lease(self, task_id: UUID, lease_seconds: int) -> None:
+        with self.tx() as conn:
+            conn.execute(
+                """
+                UPDATE tasks
+                SET lease_expires_at = now() + make_interval(secs => %s), updated_at = now()
+                WHERE id = %s AND status = 'running'
+                """,
+                (lease_seconds, task_id),
+            )
+
+    def expire_leases(self, local_ids: list[UUID]) -> int:
+        with self.tx() as conn:
+            rows = conn.execute(
+                """
+                UPDATE tasks
+                SET status = 'interrupted',
+                    error = 'lease_expired',
+                    finished_at = now(),
+                    updated_at = now(),
+                    lease_expires_at = NULL
+                WHERE status IN ('claimed', 'running')
+                  AND lease_expires_at IS NOT NULL
+                  AND lease_expires_at < now()
+                  AND NOT (id = ANY(%s))
+                RETURNING id, assigned_agent_id
+                """,
+                (local_ids,),
+            ).fetchall()
+            for row in rows:
+                if row["assigned_agent_id"] is not None:
+                    conn.execute(
+                        """
+                        UPDATE agents SET actual_state = 'IDLE', updated_at = now()
+                        WHERE id = %s AND actual_state = 'RUNNING' AND desired_state = 'IDLE'
+                        """,
+                        (row["assigned_agent_id"],),
+                    )
+        return len(rows)
+
+    def finish_task(
+        self,
+        task_id: UUID,
+        *,
+        status: TaskStatus,
+        output: dict,
+        error: str | None = None,
+        confidence: float | None = None,
+        evidence: list | None = None,
+    ) -> bool:
+        """Close a live task. Token totals stay on the ledger path in add_usage."""
+
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                UPDATE tasks SET
+                    status = %s,
+                    output = %s,
+                    error = %s,
+                    confidence = COALESCE(%s, confidence),
+                    evidence = CASE WHEN %s::jsonb = '[]'::jsonb THEN evidence ELSE %s::jsonb END,
+                    finished_at = CASE
+                        WHEN %s IN ('succeeded', 'failed', 'cancelled', 'interrupted') THEN now()
+                        ELSE finished_at
+                    END,
+                    lease_expires_at = NULL,
+                    updated_at = now()
+                WHERE id = %s AND status IN ('pending', 'awaiting_approval', 'claimed', 'running', 'paused')
+                RETURNING id
+                """,
+                (
+                    status.value,
+                    _json(output),
+                    error,
+                    confidence,
+                    _json(evidence or []),
+                    _json(evidence or []),
+                    status.value,
+                    task_id,
+                ),
+            ).fetchone()
+        return row is not None
+
+    def set_task_status(self, task_id: UUID, status: TaskStatus, *, assigned_agent_id: UUID | None = None) -> Task | None:
+        with self.tx() as conn:
+            if assigned_agent_id is None:
+                row = conn.execute(
+                    """
+                    UPDATE tasks
+                    SET status = %s, assigned_agent_id = NULL, lease_expires_at = NULL,
+                        cancel_requested = FALSE, updated_at = now()
+                    WHERE id = %s
+                    RETURNING *
+                    """,
+                    (status.value, task_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    UPDATE tasks
+                    SET status = %s, assigned_agent_id = %s, lease_expires_at = NULL,
+                        cancel_requested = FALSE, updated_at = now()
+                    WHERE id = %s
+                    RETURNING *
+                    """,
+                    (status.value, assigned_agent_id, task_id),
+                ).fetchone()
+        return _task(row) if row else None
+
+    def insert_finding(self, finding: Finding) -> Finding:
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO findings (
+                    id, task_id, service_id, status, location, root_cause, evidence,
+                    severity, confidence, recommendation
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING *
+                """,
+                (
+                    finding.id,
+                    finding.task_id,
+                    finding.service_id,
+                    finding.status.value,
+                    finding.location,
+                    finding.root_cause,
+                    finding.evidence,
+                    finding.severity,
+                    finding.confidence,
+                    finding.recommendation,
+                ),
+            ).fetchone()
+        return _finding(row)
+
+    def list_findings(self) -> list[Finding]:
+        with self.tx() as conn:
+            rows = conn.execute("SELECT * FROM findings ORDER BY created_at").fetchall()
+        return [_finding(row) for row in rows]
+
+    def insert_patch(self, patch: Patch) -> Patch:
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO patches (
+                    id, finding_id, task_id, service_id, worktree_path, diff, status, validation_report
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING *
+                """,
+                (
+                    patch.id,
+                    patch.finding_id,
+                    patch.task_id,
+                    patch.service_id,
+                    patch.worktree_path,
+                    patch.diff,
+                    patch.status.value,
+                    patch.validation_report,
+                ),
+            ).fetchone()
+        return _patch(row)
+
+    def save_patch(self, patch: Patch) -> Patch:
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                UPDATE patches
+                SET diff = %s, status = %s, validation_report = %s, updated_at = now()
+                WHERE id = %s
+                RETURNING *
+                """,
+                (patch.diff, patch.status.value, patch.validation_report, patch.id),
+            ).fetchone()
+        return _patch(row)
+
+    def list_patches(self) -> list[Patch]:
+        with self.tx() as conn:
+            rows = conn.execute("SELECT * FROM patches ORDER BY created_at").fetchall()
+        return [_patch(row) for row in rows]
+
+    def get_patch(self, patch_id: UUID) -> Patch | None:
+        with self.tx() as conn:
+            row = conn.execute("SELECT * FROM patches WHERE id = %s", (patch_id,)).fetchone()
+        return _patch(row) if row else None
+
+    def add_artifact(self, task_id: UUID, name: str, path: str, media_type: str = "text/plain") -> UUID:
+        artifact_id = uuid4()
+        with self.tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO artifacts (id, task_id, name, path, media_type)
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (artifact_id, task_id, name, path, media_type),
+            )
+        return artifact_id
+
+    def insert_approval(self, approval: Approval) -> Approval:
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO approvals (id, task_id, status, reason)
+                VALUES (%s, %s, %s, %s)
+                RETURNING *
+                """,
+                (approval.id, approval.task_id, approval.status, approval.reason),
+            ).fetchone()
+        return _approval(row)
+
+    def get_approval(self, approval_id: UUID) -> Approval | None:
+        with self.tx() as conn:
+            row = conn.execute("SELECT * FROM approvals WHERE id = %s", (approval_id,)).fetchone()
+        return _approval(row) if row else None
+
+    def list_approvals(self) -> list[Approval]:
+        with self.tx() as conn:
+            rows = conn.execute("SELECT * FROM approvals ORDER BY created_at").fetchall()
+        return [_approval(row) for row in rows]
+
+    def save_approval(self, approval: Approval) -> Approval:
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                UPDATE approvals
+                SET status = %s, reason = %s, decided_at = now()
+                WHERE id = %s
+                RETURNING *
+                """,
+                (approval.status, approval.reason, approval.id),
+            ).fetchone()
+        return _approval(row)
+
+    def add_usage(
+        self,
+        *,
+        agent_id: UUID,
+        task_id: UUID,
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        cost_micro: int = 0,
+    ) -> None:
+        with self.tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO budget_ledger (
+                    id, agent_id, task_id, model, prompt_tokens, completion_tokens, cost_micro
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                """,
+                (uuid4(), agent_id, task_id, model, prompt_tokens, completion_tokens, cost_micro),
+            )
+            conn.execute(
+                """
+                UPDATE tasks
+                SET prompt_tokens = prompt_tokens + %s,
+                    completion_tokens = completion_tokens + %s,
+                    cost_micro = cost_micro + %s,
+                    updated_at = now()
+                WHERE id = %s
+                """,
+                (prompt_tokens, completion_tokens, cost_micro, task_id),
+            )
+
+    def usage_for_agent(self, agent_id: UUID) -> Usage:
+        return self._usage("agent_id", agent_id)
+
+    def usage_for_task(self, task_id: UUID) -> Usage:
+        return self._usage("task_id", task_id)
+
+    def usage_for_farm(self) -> Usage:
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(sum(prompt_tokens), 0) AS prompt_tokens,
+                       COALESCE(sum(completion_tokens), 0) AS completion_tokens,
+                       COALESCE(sum(cost_micro), 0) AS cost_micro
+                FROM budget_ledger
+                """
+            ).fetchone()
+        return Usage(
+            prompt_tokens=int(row["prompt_tokens"]),
+            completion_tokens=int(row["completion_tokens"]),
+            cost_micro=int(row["cost_micro"]),
+        )
+
+    def upsert_profile(self, name: str, body: dict) -> None:
+        with self.tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO farm_profiles (name, body) VALUES (%s, %s)
+                ON CONFLICT (name) DO UPDATE SET body = EXCLUDED.body, updated_at = now()
+                """,
+                (name, _json(body)),
+            )
+
+    def list_profiles(self) -> list[dict]:
+        with self.tx() as conn:
+            rows = conn.execute("SELECT name, body FROM farm_profiles ORDER BY name").fetchall()
+        return [{"name": row["name"], "body": _loads(row["body"], {})} for row in rows]
+
+    def get_profile(self, name: str) -> dict | None:
+        with self.tx() as conn:
+            row = conn.execute("SELECT body FROM farm_profiles WHERE name = %s", (name,)).fetchone()
+        if row is None:
+            return None
+        return _loads(row["body"], {})
+
+    def _usage(self, column: str, value: UUID) -> Usage:
+        if column not in {"agent_id", "task_id"}:
+            raise ValueError(column)
+        with self.tx() as conn:
+            row = conn.execute(
+                f"""
+                SELECT COALESCE(sum(prompt_tokens), 0) AS prompt_tokens,
+                       COALESCE(sum(completion_tokens), 0) AS completion_tokens,
+                       COALESCE(sum(cost_micro), 0) AS cost_micro
+                FROM budget_ledger WHERE {column} = %s
+                """,
+                (value,),
+            ).fetchone()
+        return Usage(
+            prompt_tokens=int(row["prompt_tokens"]),
+            completion_tokens=int(row["completion_tokens"]),
+            cost_micro=int(row["cost_micro"]),
+        )
+
+    def _flag_in_tx(self, conn, key: str):
+        row = conn.execute("SELECT value FROM control_flags WHERE key = %s", (key,)).fetchone()
+        if row is None:
+            return None
+        return _loads(row["value"], None)
+
+    def _insert_agent(self, conn, agent: Agent) -> dict:
+        return conn.execute(
+            """
+            INSERT INTO agents (
+                id, name, type_key, description, desired_state, actual_state, model, fallback_model,
+                system_prompt, tools, permissions, service_ids, accepted_task_types, priority,
+                token_limit, per_call_token_cap, budget_limit_micro, timeout_seconds, max_iterations,
+                max_parallel_tasks, error_policy, autonomy, config_version, is_template
+            ) VALUES (
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+            )
+            RETURNING *
+            """,
+            (
+                agent.id,
+                agent.name,
+                agent.type_key,
+                agent.description,
+                agent.desired_state.value,
+                agent.actual_state.value,
+                agent.model,
+                agent.fallback_model,
+                agent.system_prompt,
+                _json(agent.tools),
+                _json(agent.permissions),
+                _json(agent.service_ids),
+                _json(agent.accepted_task_types),
+                agent.priority,
+                agent.token_limit,
+                agent.per_call_token_cap,
+                agent.budget_limit_micro,
+                agent.timeout_seconds,
+                agent.max_iterations,
+                agent.max_parallel_tasks,
+                agent.error_policy,
+                agent.autonomy.value,
+                agent.config_version,
+                agent.is_template,
+            ),
+        ).fetchone()
+
+    def _insert_version(self, conn, agent_id: UUID, version: int, agent: Agent) -> None:
+        conn.execute(
+            """
+            INSERT INTO agent_config_versions (id, agent_id, version, body)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (agent_id, version) DO NOTHING
+            """,
+            (uuid4(), agent_id, version, _json(agent.model_dump(mode="json"))),
+        )
+
+
+def _agent(row: dict) -> Agent:
+    data = dict(row)
+    for key in ("tools", "permissions", "service_ids", "accepted_task_types"):
+        data[key] = _loads(data[key], [])
+    return Agent.model_validate(data)
+
+
+def _service(row: dict) -> Service:
+    data = dict(row)
+    data["test_command"] = _loads(data["test_command"], [])
+    return Service.model_validate(data)
+
+
+def _task(row: dict) -> Task:
+    data = dict(row)
+    data["required_capabilities"] = _loads(data["required_capabilities"], [])
+    data["input"] = _loads(data["input"], {})
+    data["output"] = _loads(data["output"], {})
+    data["evidence"] = _loads(data["evidence"], [])
+    return Task.model_validate(data)
+
+
+def _finding(row: dict) -> Finding:
+    return Finding.model_validate(dict(row))
+
+
+def _patch(row: dict) -> Patch:
+    return Patch.model_validate(dict(row))
+
+
+def _approval(row: dict) -> Approval:
+    return Approval.model_validate(dict(row))
