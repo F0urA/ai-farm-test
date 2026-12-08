@@ -10,11 +10,11 @@ python -m pytest --tb=short
 
 Result: `38 passed, 1 skipped, 1 warning in 9.99s`. The skip is `test_live_provider_when_configured` because `LLM_BASE_URL` is unset. The warning is a LiteLLM `DeprecationWarning`.
 
-The 0.2.0 image that installs `bubblewrap` was not rebuilt in this run, so bubblewrap itself was not exercised. The 0.1.0 stack on this host was already answering `GET /health` before this stage.
+The image that installs `bubblewrap` built in the Compose job (`48144618371`). No test asserted that a unittest report starts with `sandbox=bubblewrap`. The 0.1.0 stack on this host was already answering `GET /health` before this stage.
 
 | Requirement | Command / test | Result | Status |
 | --- | --- | --- | --- |
-| Compose serves the API and the worker | 0.1.0 run on this Ubuntu, `GET /health` | `{"status":"ok"}`, processes running | PASS for 0.1.0. The 0.2.0 image was not rebuilt |
+| Compose serves the API and the worker | GitHub Actions `48144618371`, job Compose on Ubuntu | success, including `/health` and profile smoke | PASS |
 | API and worker are independent | Same stack: the API answers while the worker runs a task | True in 0.1.0 and still true in the 0.2.0 code | PASS |
 | Several instances of one type | `test_two_workers_cannot_claim_one_task` clones research | The clone is created and enabled | PASS |
 | Independent tasks in parallel | `test_two_agents_run_at_the_same_time`, `test_parallel_cap_claims_two_tasks_for_one_agent` | Two agents, and two slots of one agent, both finish | PASS |
@@ -34,7 +34,7 @@ The 0.2.0 image that installs `bubblewrap` was not rebuilt in this run, so bubbl
 | A real LLM | No key | No call was made | NOT TESTED |
 | Web UI | Out of P0 | None | NOT TESTED |
 | Traffic source | Out of P0 | No adapter | NOT TESTED |
-| GitHub Actions on the 0.2.0 commit | Before the branch push | The last green run is `48139825618` at `4939639` (0.1.0) | NOT TESTED for 0.2.0 |
+| GitHub Actions on the 0.2.0 commit | https://github.com/F0urA/ai-farm/actions/runs/48144618371 | pytest and Compose success at `6e3c002` | PASS |
 
 ## Limits
 

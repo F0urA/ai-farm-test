@@ -10,11 +10,11 @@ python -m pytest --tb=short
 
 Результат: `38 passed, 1 skipped, 1 warning in 9.99s`. Пропуск — `test_live_provider_when_configured`, переменной `LLM_BASE_URL` нет. Предупреждение — `DeprecationWarning` внутри LiteLLM.
 
-Образ 0.2.0 с пакетом `bubblewrap` в этом прогоне не пересобирался. Проверка `bubblewrap` поэтому не выполнялась. На хосте стек 0.1.0 к началу этапа уже отвечал на `GET /health`.
+Образ с `bubblewrap` собрался в job Compose (`48144618371`). Отдельного теста, что отчёт unittest начинается с `sandbox=bubblewrap`, не было. На хосте стек 0.1.0 к началу этапа уже отвечал на `GET /health`.
 
 | Требование | Команда / тест | Результат | Статус |
 | --- | --- | --- | --- |
-| Compose поднимает API и worker | Прогон 0.1.0 на этой Ubuntu, `GET /health` | `{"status":"ok"}`, процессы running | PASS для 0.1.0. Образ 0.2.0 не пересобран |
+| Compose поднимает API и worker | GitHub Actions `48144618371`, job Compose on Ubuntu | success, smoke `/health` и профили | PASS |
 | API и worker независимы | Тот же стек: API отвечает, пока worker исполняет задачу | Так устроено и в 0.1.0, и в коде 0.2.0 | PASS |
 | Несколько экземпляров одного типа | `test_two_workers_cannot_claim_one_task` клонирует research | Клон создаётся и включается | PASS |
 | Параллельные независимые задачи | `test_two_agents_run_at_the_same_time`, `test_parallel_cap_claims_two_tasks_for_one_agent` | Два агента и два слота одного агента доходят до конца | PASS |
@@ -34,7 +34,7 @@ python -m pytest --tb=short
 | Настоящий LLM | Ключ не задан | Вызов не делался | NOT TESTED |
 | Веб-интерфейс | Не входил в P0 | Нет | NOT TESTED |
 | Источник трафика | Не входил в P0 | Нет адаптера | NOT TESTED |
-| GitHub Actions на коммите 0.2.0 | До пуша ветки | Последний зелёный прогон — `48139825618` на `4939639` (0.1.0) | NOT TESTED для 0.2.0 |
+| GitHub Actions на коммите 0.2.0 | https://github.com/F0urA/ai-farm/actions/runs/48144618371 | pytest и Compose success на `6e3c002` | PASS |
 
 ## Ограничения
 
