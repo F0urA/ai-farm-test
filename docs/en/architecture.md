@@ -1,4 +1,4 @@
-# Architecture 0.1.0
+# Architecture 0.2.0
 
 This is what is implemented.
 
@@ -43,7 +43,8 @@ YAML in `src/aifarm/profiles`. Apply changes orchestration mode, global autonomy
 
 ## Known debt
 
-- Production graph checkpoints use `PostgresSaver`. Farm acceptance tests use `MemorySaver`. Cross-process resume was proven with SqliteSaver in the spike, not on a full farm pause.
-- Applying a profile does not cancel a task that is already `RUNNING`. Stop the agent first.
+- One worker process is supported. A second process beside it was not accepted as a deployment and must not be started.
+- A worker restart does not continue a `running` task by itself: output is kept and the status becomes `interrupted`. Resume after an operator pause goes through `PostgresSaver` (`tests/test_v020.py`).
 - One token for the whole API.
-- Money is not computed unless the provider returns a cost. The hard cap is tokens.
+- A money limit uses known prices only. An unknown price is not treated as zero, and it blocks the next call when a limit is set.
+- No UI, no RBAC, and no registry of several independent providers. One `LLM_BASE_URL` is not several providers.

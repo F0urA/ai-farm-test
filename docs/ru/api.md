@@ -17,13 +17,15 @@
 | GET, POST | `/api/v1/services` | Реестр. `root_path` только внутри разрешённых корней. |
 | POST | `/api/v1/services/{id}/analysis` | `{"enabled":true\|false}`. |
 | GET | `/api/v1/profiles` | Профили из БД. |
-| POST | `/api/v1/profiles/{name}/apply` | Применить без рестарта. |
+| GET | `/api/v1/profiles/{name}/preview` | Какие команды применит профиль. Ничего не меняет. |
+| POST | `/api/v1/profiles/{name}/apply` | Применить через жизненный цикл. Повторный вызов идемпотентен. |
+| GET | `/api/v1/usage` | Токены и цена по ферме, агентам, моделям и задачам. `cost_micro: null`, если цена неизвестна. |
 | GET | `/api/v1/findings` | Находки. |
 | GET | `/api/v1/patches` | Патчи и вердикт проверки. |
 | GET | `/api/v1/approvals` | Ожидающие и решённые. |
 | POST | `/api/v1/approvals/{id}` | `{"decision":"approve\|reject"}`. |
 | GET | `/api/v1/audit` | Последние события. |
-| GET | `/api/v1/control` | Kill switch, автономность, режим. |
+| GET | `/api/v1/control` | Kill switch, автономность, режим и явные пределы (один worker, HTTP модели не обрывается). |
 | POST | `/api/v1/control/kill` | Включить kill switch. |
 | POST | `/api/v1/control/resume` | Снять kill switch. Выключенные агенты не включаются. |
 
