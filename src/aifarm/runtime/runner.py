@@ -145,6 +145,7 @@ class TaskRunner:
                 model=result.model,
                 prompt_tokens=result.prompt_tokens,
                 completion_tokens=result.completion_tokens,
+                cost_micro=result.cost_micro,
             )
             messages = list(state["messages"])
             messages.append({"role": "assistant", "content": result.text})

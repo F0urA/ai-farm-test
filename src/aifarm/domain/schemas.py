@@ -120,6 +120,10 @@ class Approval(BaseModel):
 
 
 class Usage(BaseModel):
+    """cost_micro is null when any call did not return a price. That is not zero."""
+
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    cost_micro: int = 0
+    cost_micro: int | None = None
+    cost_known_micro: int = 0
+    unknown_cost_calls: int = 0

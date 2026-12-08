@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ripgrep \
+    && apt-get install -y --no-install-recommends git ripgrep bubblewrap \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/aifarm

@@ -50,17 +50,19 @@ class Worker:
         self._boot()
         started = 0
         for agent in self.store.list_agents():
-            if agent.desired_state is not DesiredState.IDLE or agent.actual_state is not ActualState.IDLE:
+            if agent.desired_state is not DesiredState.IDLE:
                 continue
-            resumed = self._resume_one(agent.id)
-            if resumed:
+            if agent.actual_state not in {ActualState.IDLE, ActualState.RUNNING}:
+                continue
+            if agent.actual_state is ActualState.IDLE and self._resume_one(agent.id):
                 started += 1
                 continue
-            task = self.store.claim_next(agent.id, self.lease_seconds)
-            if task is None:
-                continue
-            self._submit(agent.id, task.id, resume=False)
-            started += 1
+            while True:
+                task = self.store.claim_next(agent.id, self.lease_seconds)
+                if task is None:
+                    break
+                self._submit(agent.id, task.id, resume=False)
+                started += 1
         if wait:
             self._wait(wait_timeout)
         return started

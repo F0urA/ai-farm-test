@@ -163,17 +163,67 @@ def fixed_test_argv(python: str) -> list[str]:
     return [python, "-m", "unittest", "discover", "-s", "tests", "-q"]
 
 
-def run_unittest(workspace: Path) -> tuple[int, str]:
-    env = os.environ.copy()
+_SECRET_ENV = (
+    "DATABASE_URL",
+    "FARM_API_TOKEN",
+    "LLM_API_KEY",
+    "LLM_BASE_URL",
+    "LLM_MODEL",
+    "LLM_FALLBACK_MODEL",
+)
+
+
+def scrubbed_env(workspace: Path) -> dict[str, str]:
+    """Drop farm secrets before a service test runs. The test must not read them."""
+
+    env = {key: value for key, value in os.environ.items() if key not in _SECRET_ENV}
     env["PYTHONPATH"] = str(workspace)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def run_unittest(workspace: Path) -> tuple[int, str]:
+    """Run the service's own unit tests.
+
+    Git worktree isolation is not a security sandbox. When bubblewrap is installed
+    the test process has no network and the rest of the filesystem is read-only.
+    The in-flight process still cannot see farm API keys.
+    """
+
+    root = str(workspace.resolve())
+    argv = fixed_test_argv(sys.executable)
+    prefix = "sandbox=process"
+    if shutil.which("bwrap"):
+        argv = [
+            "bwrap",
+            "--unshare-net",
+            "--unshare-pid",
+            "--die-with-parent",
+            "--ro-bind",
+            "/",
+            "/",
+            "--bind",
+            root,
+            root,
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+            "--chdir",
+            root,
+            *argv,
+        ]
+        prefix = "sandbox=bubblewrap"
     completed = subprocess.run(
-        fixed_test_argv(sys.executable),
+        argv,
         cwd=workspace,
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
-        env=env,
+        env=scrubbed_env(workspace),
     )
-    report = (completed.stdout + "\n" + completed.stderr)[-8000:]
+    report = prefix + "\n" + (completed.stdout + "\n" + completed.stderr)[-8000:]
     return completed.returncode, report

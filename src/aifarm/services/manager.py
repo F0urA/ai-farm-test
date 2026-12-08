@@ -119,11 +119,22 @@ class AgentManager:
         return saved
 
     def command(self, agent_id: UUID, command: Command) -> Agent:
-        agent = self._get(agent_id)
-        transition = apply_command(agent.desired_state, agent.actual_state, command)
-        agent.desired_state = transition.desired
-        agent.actual_state = transition.actual
-        saved = self.store.save_agent(agent)
+        saved = None
+        transition = None
+        for _ in range(4):
+            agent = self._get(agent_id)
+            transition = apply_command(agent.desired_state, agent.actual_state, command)
+            saved = self.store.cas_agent_state(
+                agent_id,
+                agent.desired_state,
+                agent.actual_state,
+                transition.desired,
+                transition.actual,
+            )
+            if saved is not None:
+                break
+        if saved is None or transition is None:
+            raise Conflict("agent state changed concurrently")
         if transition.effect is TaskEffect.CANCEL:
             live = self.store.running_task_for_agent(agent_id)
             if live is not None:
@@ -155,6 +166,13 @@ class AgentManager:
 
     def settle(self, agent_id: UUID) -> Agent:
         agent = self._get(agent_id)
+        if self.store.count_busy(agent_id) > 0:
+            if agent.desired_state is DesiredState.IDLE and agent.actual_state is ActualState.RUNNING:
+                return agent
+            if agent.desired_state is DesiredState.IDLE:
+                agent.actual_state = ActualState.RUNNING
+                return self.store.save_agent(agent)
+            return agent
         agent.actual_state = settle_after_task(agent.desired_state, agent.actual_state)
         return self.store.save_agent(agent)
 
@@ -171,15 +189,59 @@ class AgentManager:
         self.store.audit("operator", "agent.delete", "agent", str(saved.id), {})
         return saved
 
+    def preview_profile(self, name: str) -> dict:
+        """Describe profile changes. Does not write state or cancel work."""
+
+        body = self._profile_body(name)
+        changes = []
+        for type_key, spec in (body.get("agents") or {}).items():
+            existing = self.store.agents_by_type(type_key)
+            count = int(spec.get("count", len(existing) or 0))
+            desired = DesiredState(spec["desired"]) if spec.get("desired") else None
+            for index, agent in enumerate(existing):
+                target = None if desired is None else (desired if index < count else DesiredState.DISABLED)
+                command = _profile_command(agent, target)
+                changes.append(
+                    {
+                        "agent_id": str(agent.id),
+                        "name": agent.name,
+                        "type_key": type_key,
+                        "from_desired": agent.desired_state.value,
+                        "from_actual": agent.actual_state.value,
+                        "target_desired": None if target is None else target.value,
+                        "command": None if command is None else command.value,
+                    }
+                )
+            missing = max(count - len(existing), 0)
+            if missing:
+                changes.append(
+                    {
+                        "agent_id": None,
+                        "name": type_key,
+                        "type_key": type_key,
+                        "from_desired": None,
+                        "from_actual": None,
+                        "target_desired": None if desired is None else desired.value,
+                        "command": "clone",
+                        "clone_count": missing,
+                    }
+                )
+        return {
+            "profile": name,
+            "orchestration_mode": body.get("orchestration_mode", "auto"),
+            "changes": changes,
+        }
+
     def apply_profile(self, name: str) -> dict:
-        body = self.store.get_profile(name)
-        if body is None:
-            raise NotFound(name)
+        """Move agents through the lifecycle. A running agent is not marked disabled in place."""
+
+        body = self._profile_body(name)
         mode = body.get("orchestration_mode", "auto")
         self.store.set_flag("orchestration_mode", mode)
         if body.get("global_autonomy"):
             self.store.set_flag("global_autonomy", body["global_autonomy"])
         changed: list[str] = []
+        errors: list[dict] = []
         for type_key, spec in (body.get("agents") or {}).items():
             existing = self.store.agents_by_type(type_key)
             count = int(spec.get("count", len(existing)))
@@ -190,25 +252,39 @@ class AgentManager:
                     created = self.clone(source.id, f"{source.name}-{len(existing) + 1}")
                     existing.append(created)
             desired = DesiredState(spec["desired"]) if spec.get("desired") else None
+            config = {
+                field: spec[field]
+                for field in ("model", "token_limit", "per_call_token_cap", "max_iterations", "autonomy")
+                if spec.get(field) is not None
+            }
             for index, agent in enumerate(existing):
-                data = agent.model_dump()
-                if desired is not None:
-                    data["desired_state"] = desired if index < count else DesiredState.DISABLED
-                    if data["desired_state"] is DesiredState.DISABLED:
-                        data["actual_state"] = ActualState.DISABLED
-                    elif data["desired_state"] is DesiredState.IDLE and agent.actual_state is ActualState.DISABLED:
-                        data["actual_state"] = ActualState.STARTING
-                    elif data["desired_state"] is DesiredState.PAUSED:
-                        data["actual_state"] = ActualState.PAUSED
-                    elif data["desired_state"] is DesiredState.DRAINING:
-                        data["actual_state"] = ActualState.DRAINING
-                for field in ("model", "token_limit", "per_call_token_cap", "max_iterations", "autonomy"):
-                    if spec.get(field) is not None:
-                        data[field] = spec[field]
-                saved = self.store.save_agent(Agent.model_validate(data))
-                changed.append(saved.name)
-        self.store.audit("operator", "profile.apply", "profile", name, {"agents": changed})
-        return {"profile": name, "agents": changed, "orchestration_mode": mode}
+                target = None if desired is None else (desired if index < count else DesiredState.DISABLED)
+                if target is not None:
+                    error = self._desire(agent.id, target)
+                    if error:
+                        errors.append({"agent": agent.name, "error": error})
+                if config and index < count:
+                    self.update(agent.id, config)
+                changed.append(agent.name)
+        self.store.audit("operator", "profile.apply", "profile", name, {"agents": changed, "errors": errors})
+        return {"profile": name, "agents": changed, "orchestration_mode": mode, "errors": errors}
+
+    def _profile_body(self, name: str) -> dict:
+        body = self.store.get_profile(name)
+        if body is None:
+            raise NotFound(name)
+        return body
+
+    def _desire(self, agent_id: UUID, target: DesiredState) -> str | None:
+        agent = self._get(agent_id)
+        command = _profile_command(agent, target)
+        if command is None:
+            return None
+        try:
+            self.command(agent_id, command)
+        except IllegalTransition as exc:
+            return str(exc)
+        return None
 
     def _get(self, agent_id: UUID) -> Agent:
         agent = self.store.get_agent(agent_id)
@@ -221,3 +297,44 @@ def _interrupted():
     from aifarm.domain.enums import TaskStatus
 
     return TaskStatus.INTERRUPTED
+
+
+def _profile_command(agent: Agent, target: DesiredState | None) -> Command | None:
+    """Pick one lifecycle command. None means the agent already matches the profile."""
+
+    if target is None:
+        return None
+    if target is DesiredState.DISABLED:
+        if agent.desired_state is DesiredState.DISABLED and agent.actual_state is ActualState.DISABLED:
+            return None
+        return Command.DISABLE
+    if target is DesiredState.IDLE:
+        if agent.actual_state in {ActualState.RUNNING, ActualState.STOPPING} and agent.desired_state is DesiredState.IDLE:
+            return None
+        if agent.desired_state is DesiredState.PAUSED or agent.actual_state in {ActualState.PAUSED, ActualState.PAUSING}:
+            return Command.RESUME
+        if agent.desired_state is DesiredState.DISABLED or agent.actual_state in {
+            ActualState.DISABLED,
+            ActualState.ERROR,
+            ActualState.OFFLINE,
+        }:
+            return Command.ENABLE
+        if agent.desired_state is DesiredState.DRAINING:
+            return Command.ENABLE
+        if agent.desired_state is DesiredState.IDLE and agent.actual_state in {ActualState.IDLE, ActualState.STARTING}:
+            return None
+        return None
+    if target is DesiredState.PAUSED:
+        # A disabled agent is already stopped. Pausing it would turn it on first.
+        if agent.desired_state is DesiredState.DISABLED or agent.actual_state is ActualState.DISABLED:
+            return None
+        if agent.desired_state is DesiredState.PAUSED and agent.actual_state in {ActualState.PAUSED, ActualState.PAUSING}:
+            return None
+        return Command.PAUSE
+    if target is DesiredState.DRAINING:
+        if agent.desired_state is DesiredState.DRAINING:
+            return None
+        if agent.desired_state is DesiredState.DISABLED or agent.actual_state is ActualState.DISABLED:
+            return None
+        return Command.GRACEFUL_STOP
+    return None

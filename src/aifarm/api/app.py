@@ -105,7 +105,9 @@ class ServiceCreate(BaseModel):
 
 
 def create_app(settings: Settings, store: FarmStore) -> FastAPI:
-    app = FastAPI(title="AI Farm", version="0.1.0")
+    from aifarm import __version__
+
+    app = FastAPI(title="AI Farm", version=__version__)
     app.state.settings = settings
     app.state.store = store
 
@@ -243,9 +245,17 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
     def list_profiles():
         return store.list_profiles()
 
+    @app.get("/api/v1/profiles/{name}/preview", dependencies=[Depends(authorized)])
+    def preview_profile(name: str):
+        return AgentManager(store).preview_profile(name)
+
     @app.post("/api/v1/profiles/{name}/apply", dependencies=[Depends(authorized)])
     def apply_profile(name: str):
         return AgentManager(store).apply_profile(name)
+
+    @app.get("/api/v1/usage", dependencies=[Depends(authorized)])
+    def usage():
+        return store.usage_report()
 
     @app.get("/api/v1/findings", dependencies=[Depends(authorized)])
     def list_findings():
@@ -276,6 +286,11 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
             "kill_switch": bool(store.get_flag("kill_switch")),
             "global_autonomy": store.get_flag("global_autonomy"),
             "orchestration_mode": store.get_flag("orchestration_mode"),
+            "limits": {
+                "workers": "One worker process is the supported deployment. A second process must not be run beside it. Lease expiry stops a task whose worker died; it does not make two workers safe.",
+                "model_cancel": "An in-flight provider HTTP call runs until its timeout. Disable, pause, and the kill switch take effect at the next step.",
+                "unittest_sandbox": "Service tests run with farm secrets removed from the environment. bubblewrap, when installed, also drops network and makes the filesystem outside the worktree read-only. A git worktree alone is not a sandbox.",
+            },
         }
 
     @app.post("/api/v1/control/kill", dependencies=[Depends(authorized)])

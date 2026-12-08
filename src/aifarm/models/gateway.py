@@ -15,6 +15,8 @@ class ModelResult:
     prompt_tokens: int
     completion_tokens: int
     model: str
+    # None: the provider did not say what the call cost. Callers must not store that as zero.
+    cost_micro: int | None = None
 
 
 class ModelClient:
@@ -90,4 +92,15 @@ def _call(litellm, model: str, messages, max_tokens: int, timeout: int, base_url
     usage = getattr(response, "usage", None)
     prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
     completion = int(getattr(usage, "completion_tokens", 0) or 0)
-    return ModelResult(text=text, prompt_tokens=prompt, completion_tokens=completion, model=model)
+    hidden = getattr(response, "_hidden_params", None) or {}
+    raw_cost = hidden.get("response_cost") if isinstance(hidden, dict) else None
+    cost_micro = None
+    if raw_cost is not None:
+        cost_micro = int(round(float(raw_cost) * 1_000_000))
+    return ModelResult(
+        text=text,
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        model=model,
+        cost_micro=cost_micro,
+    )
