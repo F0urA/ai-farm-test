@@ -5,7 +5,8 @@ Decision: [docs/decisions/0003-cli.md](../decisions/0003-cli.md).
 ```text
 src/aifarm/cli/
   main.py        aifarm entry and commands outside the REPL
-  repl.py        PromptSession, status line, dialogue
+  repl.py        session, dialogue, confirmations
+  screen.py      full screen: card, input, status, repaint on resize
   handlers.py    slash-command handlers
   registry.py    the single registry
   client.py      HTTPX, no database
@@ -15,7 +16,7 @@ src/aifarm/cli/
   sanitize.py    strip ANSI/OSC and mask secrets
 ```
 
-Input is never sent to a shell. A consult reply is not parsed as a command. Untrusted API text goes through `plain()` before it is printed.
+Input is never sent to a shell. A model reply is not parsed as a command. Untrusted API text goes through `plain()` before it is printed.
 
 Completion reads a cache updated by `/refresh` and by successful commands. Tab does not wait on the network.
 

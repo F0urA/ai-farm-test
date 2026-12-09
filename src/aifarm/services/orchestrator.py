@@ -1,4 +1,9 @@
-"""Task intake and follow-ups. This module does not call a model."""
+"""Task intake and follow-ups.
+
+A model may propose how to split one operator request. This module decides
+whether each proposed task is created and which agent receives it. It does not
+ask a model whether a task is allowed to run.
+"""
 
 from __future__ import annotations
 
@@ -41,6 +46,56 @@ class Orchestrator:
         saved = self.store.create_task(task, depends_on=_uuid_list(fields.get("depends_on")))
         self.store.audit(actor, "task.create", "task", str(saved.id), {"type": saved.task_type})
         return saved
+
+    def receive(self, call: dict, messages: list[dict], profiles=None) -> dict:
+        """Take one operator request, split it, and assign the pieces to agents."""
+
+        from aifarm.services.lead import propose
+
+        proposal = propose(self.store, call, messages, profiles)
+        base = {
+            "say": proposal["say"],
+            "model": proposal["model"],
+            "prompt_tokens": proposal["prompt_tokens"],
+            "completion_tokens": proposal["completion_tokens"],
+            "cost_micro": proposal["cost_micro"],
+            "streamed": False,
+        }
+        items = proposal["items"]
+        if not items:
+            return {**base, "assignments": [], "task_id": None}
+
+        brief = _operator_brief(messages)
+        try:
+            parent = self.submit(
+                {"task_type": "orchestrate", "input": {"brief": brief}},
+                actor="orchestrator",
+            )
+        except (PolicyDenied, Conflict, NotFound) as exc:
+            return {
+                **base,
+                "assignments": [{"ok": False, "error": str(exc)} for _ in items],
+                "task_id": None,
+            }
+
+        outcomes = []
+        child_ids = []
+        for item in items:
+            outcome = self._dispatch(item, parent_id=parent.id)
+            outcomes.append(outcome)
+            if outcome.get("ok"):
+                child_ids.append(outcome["task_id"])
+        output = {"brief": brief, "say": proposal["say"], "children": child_ids, "assignments": outcomes}
+        if child_ids:
+            self.store.finish_task(parent.id, status=TaskStatus.SUCCEEDED, output=output)
+        else:
+            self.store.finish_task(
+                parent.id,
+                status=TaskStatus.FAILED,
+                output=output,
+                error="no assignment accepted",
+            )
+        return {**base, "assignments": outcomes, "task_id": str(parent.id)}
 
     def cancel(self, task_id: UUID) -> Task:
         task = self._task(task_id)
@@ -124,6 +179,58 @@ class Orchestrator:
         self.store.audit("operator", f"approval.{decision}", "approval", str(approval_id), {})
         return saved
 
+    def _dispatch(self, item: dict, *, parent_id: UUID) -> dict:
+        from aifarm.services.lead import ALLOWED_TASK_TYPES
+
+        task_type = str(item.get("task_type") or "")
+        if task_type not in ALLOWED_TASK_TYPES:
+            return {"ok": False, "error": f"task type {task_type or '(empty)'} is not allowed"}
+        service_name = str(item.get("service") or "")
+        service = self.store.get_service_by_name(service_name)
+        if service is None:
+            return {"ok": False, "error": f"unknown service {service_name or '(empty)'}"}
+        agent = None
+        agent_name = str(item.get("agent") or "")
+        if agent_name:
+            agent = next(
+                (row for row in self.store.list_agents() if row.name == agent_name and row.deleted_at is None),
+                None,
+            )
+            if agent is None:
+                return {"ok": False, "error": f"unknown agent {agent_name}"}
+            if agent.desired_state.value == "DISABLED":
+                return {"ok": False, "error": f"{agent_name} is disabled"}
+            if task_type not in agent.accepted_task_types:
+                return {"ok": False, "error": f"{agent_name} does not accept {task_type}"}
+        instruction = str(item.get("instruction") or "")[:2000]
+        task = None
+        try:
+            task = self.submit(
+                {
+                    "task_type": task_type,
+                    "service_id": service.id,
+                    "parent_id": parent_id,
+                    "input": {"brief": instruction},
+                },
+                actor="orchestrator",
+            )
+            if agent is not None:
+                task = self.reassign(task.id, agent.id, actor="orchestrator")
+        except (PolicyDenied, Conflict, NotFound) as exc:
+            if task is not None:
+                try:
+                    self.cancel(task.id)
+                except (PolicyDenied, Conflict, NotFound):
+                    pass
+            return {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            "task_id": str(task.id),
+            "task_type": task_type,
+            "service": service.name,
+            "agent": agent.name if agent else "",
+        }
+
     def _task(self, task_id: UUID) -> Task:
         task = self.store.get_task(task_id)
         if task is None:
@@ -175,6 +282,13 @@ def record_patch(store: FarmStore, *, task: Task, finding_id: UUID | None, workt
         status=PatchStatus.DRAFT,
     )
     return store.insert_patch(patch)
+
+
+def _operator_brief(messages: list[dict]) -> str:
+    for item in reversed(messages):
+        if item.get("role") == "user":
+            return str(item.get("content") or "")[:2000]
+    return ""
 
 
 def _uuid(value) -> UUID | None:

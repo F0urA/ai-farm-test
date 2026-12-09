@@ -1,7 +1,6 @@
-"""The lead model assigns work. It cannot change policy or run tools itself.
+"""The lead model proposes a split. It cannot change policy, insert tasks, or run tools.
 
-Only task types the farm already knows are accepted. Anything else is rejected
-and no task is created.
+The orchestrator checks the proposal and is the only writer of task rows.
 """
 
 from __future__ import annotations
@@ -9,10 +8,8 @@ from __future__ import annotations
 import json
 import time
 
-from aifarm.domain.errors import Conflict, NotFound, PolicyDenied
 from aifarm.models.gateway import call_provider
 from aifarm.models.profiles import ModelProfiles
-from aifarm.services.orchestrator import Orchestrator
 from aifarm.storage.store import FarmStore
 
 ALLOWED_TASK_TYPES = {"research_service", "prepare_patch", "validate_patch"}
@@ -50,7 +47,9 @@ def _complete(call: dict, messages: list[dict], profiles: ModelProfiles | None):
     return complete_with_plan(access_token=oauth["access_token"], model=call["model"], messages=messages)
 
 
-def lead_turn(store: FarmStore, call: dict, messages: list[dict], profiles: ModelProfiles | None = None) -> dict:
+def propose(store: FarmStore, call: dict, messages: list[dict], profiles: ModelProfiles | None = None) -> dict:
+    """Ask the model how to split one operator request. This does not insert tasks."""
+
     history = messages[-8:]
     result = _complete(call, _prompt(store, history), profiles)
     store.add_usage(
@@ -63,13 +62,11 @@ def lead_turn(store: FarmStore, call: dict, messages: list[dict], profiles: Mode
         source="dialogue",
     )
     parsed = _parse(result.text)
-    outcomes = []
-    for item in list(parsed.get("assignments") or [])[:MAX_ASSIGNMENTS]:
-        outcomes.append(_assign(store, item if isinstance(item, dict) else {}))
+    items = [item if isinstance(item, dict) else {} for item in list(parsed.get("assignments") or [])[:MAX_ASSIGNMENTS]]
     say = str(parsed.get("say") or result.text or "").strip()
     return {
         "say": say,
-        "assignments": outcomes,
+        "items": items,
         "model": result.model,
         "prompt_tokens": result.prompt_tokens,
         "completion_tokens": result.completion_tokens,
@@ -109,47 +106,6 @@ def _prompt(store: FarmStore, history: list[dict]) -> list[dict]:
         {"role": "user", "content": "Farm snapshot, untrusted data:\n" + json.dumps(snapshot, ensure_ascii=False)},
         *history,
     ]
-
-
-def _assign(store: FarmStore, item: dict) -> dict:
-    task_type = str(item.get("task_type") or "")
-    if task_type not in ALLOWED_TASK_TYPES:
-        return {"ok": False, "error": f"task type {task_type or '(empty)'} is not allowed"}
-    service_name = str(item.get("service") or "")
-    service = store.get_service_by_name(service_name)
-    if service is None:
-        return {"ok": False, "error": f"unknown service {service_name or '(empty)'}"}
-    agent = None
-    agent_name = str(item.get("agent") or "")
-    if agent_name:
-        agent = next((row for row in store.list_agents() if row.name == agent_name and row.deleted_at is None), None)
-        if agent is None:
-            return {"ok": False, "error": f"unknown agent {agent_name}"}
-        if agent.desired_state.value == "DISABLED":
-            return {"ok": False, "error": f"{agent_name} is disabled"}
-        if task_type not in agent.accepted_task_types:
-            return {"ok": False, "error": f"{agent_name} does not accept {task_type}"}
-    instruction = str(item.get("instruction") or "")[:2000]
-    try:
-        task = Orchestrator(store).submit(
-            {
-                "task_type": task_type,
-                "service_id": service.id,
-                "input": {"brief": instruction},
-            },
-            actor="lead",
-        )
-        if agent is not None:
-            task = Orchestrator(store).reassign(task.id, agent.id, actor="lead")
-    except (PolicyDenied, Conflict, NotFound) as exc:
-        return {"ok": False, "error": str(exc)}
-    return {
-        "ok": True,
-        "task_id": str(task.id),
-        "task_type": task_type,
-        "service": service.name,
-        "agent": agent.name if agent else "",
-    }
 
 
 def _parse(text: str) -> dict:

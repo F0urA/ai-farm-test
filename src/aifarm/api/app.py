@@ -418,10 +418,9 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
 
     @app.post("/api/v1/lead", dependencies=[Depends(authorized)])
     def lead(body: ConsultBody):
-        """Lead model assigns tasks. It cannot run tools or change the kill switch."""
+        """Orchestrator splits one operator request. The model cannot run tools or change the kill switch."""
 
         from aifarm.models.profiles import ModelProfiles
-        from aifarm.services.lead import lead_turn
 
         call = ModelProfiles(settings).dialogue_call()
         if call is None:
@@ -429,7 +428,7 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
         if body.model:
             call = dict(call)
             call["model"] = body.model.strip()
-        return lead_turn(store, call, _consult_messages(body.messages), ModelProfiles(settings))
+        return Orchestrator(store).receive(call, _consult_messages(body.messages), ModelProfiles(settings))
 
     @app.get("/api/v1/findings", dependencies=[Depends(authorized)])
     def list_findings():

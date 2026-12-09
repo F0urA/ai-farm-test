@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 from rich.console import Console
 from rich.markdown import Markdown
 
 from aifarm.cli.client import ApiError, FarmClient
-from aifarm.cli.config import config_dir, load_settings, save_settings
-from aifarm.cli.handlers import build_registry, dispatch
-from aifarm.cli.render import banner, status_line
+from aifarm.cli.config import load_settings, save_settings
+from aifarm.cli.handlers import build_registry
+from aifarm.cli.render import banner
 from aifarm.cli.sanitize import plain
-from aifarm.cli.sessions import create_session, remember, remember_command
+from aifarm.cli.sessions import create_session, remember
 
 
 class Shell:
@@ -34,6 +33,9 @@ class Shell:
         self.debug = False
         self.answers: list[str] = []
         self.secrets = (client.token,)
+        self.no_color = False
+        self._app = None
+        self._screen = None
         self._facts_at = 0.0
         self._facts: dict = {}
         self._apply_settings()
@@ -46,8 +48,8 @@ class Shell:
         self.dialog_model = settings.dialog_model or ""
 
     def _apply_theme(self) -> None:
-        no_color = self.theme in {"minimal", "monochrome"}
-        self.console = Console(no_color=no_color, force_terminal=self.console.is_terminal, width=self.console.width)
+        self.no_color = self.theme in {"minimal", "monochrome"}
+        self.console = Console(no_color=self.no_color, force_terminal=self.console.is_terminal)
 
     @property
     def narrow(self) -> bool:
@@ -117,19 +119,51 @@ class Shell:
         self._facts_at = now
         return data
 
+    def cached_facts(self) -> dict:
+        if self._facts:
+            return self._facts
+        return {
+            "version": _version(),
+            "backend": "offline",
+            "backend_short": "offline",
+            "worker": "unknown",
+            "profile": "-",
+            "agents": "-",
+            "agents_short": "-",
+            "tasks": "-",
+            "tasks_short": "-",
+            "model": self.dialog_model or "(unset)",
+            "model_short": self.dialog_model or "-",
+            "connection": self.connection_name,
+            "kill": "unknown",
+            "approvals": 0,
+        }
+
     def print_banner(self, *, narrow: bool | None = None) -> None:
         banner(self.console, self.facts(), narrow=self.narrow if narrow is None else narrow)
 
-    def toolbar(self) -> str:
-        text = status_line(self.facts())
-        if self.narrow:
-            return text[: max(self.console.width, 20)]
-        return text
-
     def prompt_text(self) -> str:
         if self.context_agent:
-            return f"{self.context_agent.get('name')} > "
-        return "farm > "
+            name = str(self.context_agent.get("name") or "agent")
+            if len(name) > 16:
+                name = name[:15] + "…"
+            return f"{name} > "
+        return "> "
+
+    def paint(self) -> None:
+        screen = getattr(self, "_screen", None)
+        if screen is not None:
+            screen.paint()
+
+    def _outside(self, func):
+        app = getattr(self, "_app", None)
+        if app is None or not getattr(app, "_is_running", False):
+            return func()
+        app.renderer.erase(leave_alternate_screen=True)
+        try:
+            return func()
+        finally:
+            app.invalidate()
 
     def refresh_cache(self) -> None:
         try:
@@ -147,24 +181,33 @@ class Shell:
             return True
         if self.answers:
             return self.answers.pop(0).lower() in {"y", "yes", "stop"}
-        from prompt_toolkit import prompt as ask
+        def _ask() -> bool:
+            from prompt_toolkit import prompt as ask
 
-        answer = ask(prompt + " [y/N] ")
-        return answer.strip().lower() in {"y", "yes"}
+            answer = ask(prompt + " [y/N] ")
+            return answer.strip().lower() in {"y", "yes"}
+
+        return bool(self._outside(_ask))
 
     def ask(self, label: str, default: str = "") -> str:
         if self.answers:
             return self.answers.pop(0)
-        from prompt_toolkit import prompt as ask
+        def _ask() -> str:
+            from prompt_toolkit import prompt as ask
 
-        return ask(f"{label}: ", default=default).strip()
+            return ask(f"{label}: ", default=default).strip()
+
+        return str(self._outside(_ask))
 
     def ask_secret(self, label: str) -> str:
         if self.answers:
             return self.answers.pop(0)
-        from prompt_toolkit import prompt as ask
+        def _ask() -> str:
+            from prompt_toolkit import prompt as ask
 
-        return ask(f"{label}: ", is_password=True).strip()
+            return ask(f"{label}: ", is_password=True).strip()
+
+        return str(self._outside(_ask))
 
     def save_dialog_model(self) -> None:
         settings = load_settings()
@@ -181,6 +224,9 @@ class Shell:
             if item.get("role") in {"user", "assistant"}
         ]
         messages = messages[-8:]
+        if self._app is not None:
+            self.note("Asking the orchestrator.")
+            self.paint()
         try:
             result = self.client.lead(messages, self.dialog_model or None)
         except KeyboardInterrupt:
@@ -213,66 +259,20 @@ class Shell:
 
 
 def run_repl(shell: Shell) -> None:
-    from prompt_toolkit import PromptSession
-    from prompt_toolkit.completion import Completer, Completion
-    from prompt_toolkit.history import FileHistory
-    from prompt_toolkit.key_binding import KeyBindings
+    from aifarm.cli.screen import FarmScreen
 
-    class FarmCompleter(Completer):
-        def get_completions(self, document, complete_event):
-            text = document.text_before_cursor
-            if not text.startswith("/"):
-                return
-            if " " not in text:
-                for spec in shell.registry.matching(text[1:]):
-                    yield Completion("/" + spec.name, start_position=-len(text), display_meta="no" if not spec.available else "")
-                return
-            command = text.split()[0][1:]
-            word = "" if text.endswith(" ") else text.split()[-1]
-            options = _options(shell, command)
-            for option in options:
-                if str(option).startswith(word):
-                    yield Completion(str(option), start_position=-len(word))
-
-    bindings = KeyBindings()
-
-    @bindings.add("escape", "enter")
-    def _newline(event) -> None:
-        event.current_buffer.insert_text("\n")
-
-    @bindings.add("c-c")
-    def _cancel(event) -> None:
-        event.current_buffer.reset()
-        shell.note("Input cancelled. The farm was not stopped.")
-
-    history = FileHistory(str(config_dir() / "history"))
-    session = PromptSession(
-        history=history,
-        completer=FarmCompleter(),
-        key_bindings=bindings,
-        bottom_toolbar=shell.toolbar,
-        multiline=False,
-    )
-    shell.print_banner()
-    shell.refresh_cache()
-    while True:
-        try:
-            text = session.prompt(shell.prompt_text())
-        except KeyboardInterrupt:
-            shell.note("Input cancelled. The farm was not stopped.")
-            continue
-        except EOFError:
-            shell.note("CLI closed. Backend, worker, and tasks keep running.")
-            return
-        if not str(text).strip():
-            continue
-        if shell.session is not None:
-            remember_command(shell.session, str(text), shell.secrets)
-        if str(text).lstrip().startswith("/"):
-            if not dispatch(shell, str(text)):
-                return
-            continue
-        shell.chat(str(text))
+    previous = shell.console
+    screen = FarmScreen(shell)
+    shell.console = screen.console
+    shell._screen = screen
+    try:
+        shell.refresh_cache()
+        screen.run()
+    finally:
+        shell.console = previous
+        shell._screen = None
+        shell._app = None
+    previous.print("CLI closed. Backend, worker, and tasks keep running.", markup=False, highlight=False)
 
 
 def _options(shell: Shell, command: str) -> list[str]:

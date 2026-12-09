@@ -15,6 +15,8 @@ Both use one PostgreSQL. Secrets come only from the environment.
 
 The orchestrator does not call a model to decide whether a task may run. It reads flags, task type, dependencies, and finding status.
 
+The operator hands over one task as plain text. The orchestrator stores it as `orchestrate` and, from the model's proposal, creates child tasks of known types and assigns each one to an agent. An empty assignment list creates no tasks. If every proposal is rejected, the parent is `failed` and no worker task exists. If at least one child is queued, the parent is `succeeded` at once: the split is done, and the children are the work. No agent accepts `orchestrate`. The orchestrator then continues the chain itself and does not ask the model again.
+
 Only the orchestrator inserts tasks. An agent returns JSON. A confirmed finding in `auto` mode creates `prepare_patch` when effective autonomy is not `advisory`. In `supervised` mode the task waits for an `approvals` row. A successful patch creates `validate_patch`. That step does not call a model. It runs `python -m unittest discover -s tests -q` in the worktree. The command stored on the service row is not executed.
 
 `manual` creates no follow-ups. `advisory` creates no writes.

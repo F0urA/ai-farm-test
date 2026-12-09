@@ -59,13 +59,7 @@ aifarm config
 aifarm monitor
 ```
 
-`aifarm` opens the REPL. `aifarm monitor` redraws tables every three seconds. Ctrl+C in either place does not turn on the kill switch.
-
-The pictures below are captures of this client against the real API (the agent was enabled with `/enable`, the task was created through the API, and the worker had just written a heartbeat). The PNG is the text Rich printed, without color.
-
-![Startup](../images/cli-start.png)
-
-![Agents and tasks](../images/cli-agents.png)
+`aifarm` opens a full-screen session. An empty screen is a command card when the terminal is wide enough, and a short list when it is not. The input stays pinned to the bottom. Resizing the terminal paints the screen again for the new width and height; the previous frame is not left wrapped in the buffer. `aifarm monitor` redraws tables every three seconds. Ctrl+C in either place does not turn on the kill switch.
 
 ## Keys
 
@@ -79,7 +73,7 @@ The pictures below are captures of this client against the real API (the agent w
 
 ## Dialogue
 
-Text that does not start with `/` is sent to `POST /api/v1/consult`. The server returns one complete message. There is no stream, and the client does not pretend there is one. If no model is configured, the result is an error, not a made-up answer. The reply is not executed as a command.
+Text that does not start with `/` goes to the orchestrator through `POST /api/v1/lead`. The server returns one complete message. There is no stream, and the client does not pretend there is one. If no model is configured, the result is an error, not a made-up answer. The reply is not executed as a command.
 
 ## Limits
 
