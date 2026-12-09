@@ -38,6 +38,9 @@ class Worker:
         self.pool.shutdown(wait=False, cancel_futures=True)
 
     def tick(self, *, wait: bool = False, wait_timeout: float | None = None) -> int:
+        from datetime import datetime, timezone
+
+        self.store.set_flag("worker_heartbeat", datetime.now(timezone.utc).isoformat())
         self._reap()
         with self._lock:
             local_ids = list(self.local)

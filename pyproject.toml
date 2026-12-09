@@ -1,6 +1,6 @@
 [project]
 name = "aifarm"
-version = "0.2.0"
+version = "0.3.0"
 description = "Control plane for a multi-agent farm used on the operator's own lab services."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -16,7 +16,12 @@ dependencies = [
     "langgraph-checkpoint-sqlite>=2",
     "langgraph-checkpoint-postgres>=2",
     "litellm>=1.55",
+    "prompt_toolkit>=3.0.48",
+    "rich>=13.9",
 ]
+
+[project.scripts]
+aifarm = "aifarm.cli.main:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3"]
