@@ -1,0 +1,127 @@
+"""Dialogue provider settings on the server. Secrets stay out of the JSON the API returns."""
+
+from __future__ import annotations
+
+import json
+import stat
+from datetime import datetime, timezone
+from pathlib import Path
+
+from aifarm.config import Settings
+from aifarm.models.providers import PROVIDERS
+
+
+class ModelProfiles:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.root = Path(settings.data_dir)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.public_path = self.root / "models.json"
+        self.secret_path = self.root / "model-secrets.json"
+
+    def view(self) -> dict:
+        public = self._public()
+        secrets = self._secrets()
+        dialogue = dict(public.get("dialogue") or self._from_env())
+        key = secrets.get("dialogue") or self.settings.llm_api_key
+        dialogue["key_set"] = bool(key)
+        dialogue.pop("api_key", None)
+        return {
+            "providers": _provider_rows(),
+            "dialogue": dialogue,
+            "last_check": public.get("last_check"),
+            "agents_unchanged_note": "Saving the dialogue model does not change agent models.",
+        }
+
+    def dialogue_call(self) -> dict | None:
+        public = self._public()
+        dialogue = dict(public.get("dialogue") or self._from_env())
+        provider = str(dialogue.get("provider") or "")
+        model = str(dialogue.get("model") or "")
+        if not provider or not model:
+            return None
+        secrets = self._secrets()
+        key = str(secrets.get("dialogue") or self.settings.llm_api_key or "")
+        spec = PROVIDERS.get(provider)
+        if spec is None:
+            return None
+        if spec.key_required and not key:
+            return None
+        return {
+            "provider": provider,
+            "model": model,
+            "base_url": str(dialogue.get("base_url") or spec.default_base_url),
+            "api_key": key,
+            "fallback_model": str(dialogue.get("fallback_model") or ""),
+        }
+
+    def save_dialogue(self, body: dict) -> dict:
+        provider = str(body.get("provider") or "").strip()
+        if provider not in PROVIDERS:
+            raise ValueError(f"unknown provider {provider}")
+        spec = PROVIDERS[provider]
+        model = str(body.get("model") or "").strip()
+        if not model:
+            raise ValueError("model name is empty")
+        base_url = str(body.get("base_url") or spec.default_base_url).strip()
+        if spec.wire == "openai" and not base_url:
+            raise ValueError("base URL is required")
+        fallback = str(body.get("fallback_model") or "").strip()
+        public = self._public()
+        public["dialogue"] = {
+            "provider": provider,
+            "base_url": base_url,
+            "model": model,
+            "fallback_model": fallback,
+        }
+        self._write_public(public)
+        if "api_key" in body and body.get("api_key"):
+            secrets = self._secrets()
+            secrets["dialogue"] = str(body["api_key"])
+            self._write_secrets(secrets)
+        return self.view()["dialogue"]
+
+    def remember_check(self, *, ok: bool, detail: str) -> None:
+        public = self._public()
+        public["last_check"] = {
+            "ok": ok,
+            "detail": detail[:300],
+            "at": datetime.now(timezone.utc).isoformat(),
+        }
+        self._write_public(public)
+
+    def _from_env(self) -> dict:
+        if not self.settings.llm_base_url or not self.settings.llm_model:
+            return {"provider": "", "base_url": "", "model": "", "fallback_model": ""}
+        return {
+            "provider": "custom",
+            "base_url": self.settings.llm_base_url,
+            "model": self.settings.llm_model,
+            "fallback_model": self.settings.llm_fallback_model,
+        }
+
+    def _public(self) -> dict:
+        if not self.public_path.is_file():
+            return {}
+        data = json.loads(self.public_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+
+    def _secrets(self) -> dict:
+        if not self.secret_path.is_file():
+            return {}
+        data = json.loads(self.secret_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+
+    def _write_public(self, data: dict) -> None:
+        self.public_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        self.public_path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+    def _write_secrets(self, data: dict) -> None:
+        self.secret_path.write_text(json.dumps(data) + "\n", encoding="utf-8")
+        self.secret_path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+def _provider_rows() -> list[dict]:
+    from aifarm.models.providers import public_providers
+
+    return public_providers()

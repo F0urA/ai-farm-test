@@ -1,6 +1,6 @@
 # Next
 
-0.3.0 adds the `aifarm` terminal client instead of a web UI. A web UI is still not planned. Next is RBAC, a provider registry, and a real event stream if operators need one.
+0.4.0, on branch `v0.4.0-models`, adds the provider catalog and `/model`. It is not merged to `main` yet. A live provider call was not made: there is no key. Next is that call once a key exists, then RBAC if more than one operator uses the farm.
 
 1. Re-run the GitHub Actions Compose job with the token set for the whole job.
 2. One live run with `LLM_BASE_URL`, as a test that is not skipped.

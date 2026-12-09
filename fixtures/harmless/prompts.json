@@ -1,0 +1,12 @@
+[
+  {
+    "id": "sum-readme",
+    "title": "Summarize a short note",
+    "prompt": "Summarize in one sentence: the farm reads its own lab service and does not rewrite that directory."
+  },
+  {
+    "id": "classify-log",
+    "title": "Classify a test log line",
+    "prompt": "Classify this line as pass or fail and nothing else: OK test_records"
+  }
+]

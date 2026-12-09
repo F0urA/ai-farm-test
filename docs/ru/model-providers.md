@@ -21,6 +21,14 @@
 
 Предупреждение LiteLLM: `DeprecationWarning: There is no current event loop` в `_service_logger.py`. На результат теста не повлияло.
 
-## Не подключено
+## Диалог с 0.4.0
 
-Отдельные адаптеры Anthropic, Gemini, xAI, DeepSeek, Qwen, Ollama, OpenRouter сверх того, что уже умеет OpenAI-совместимый URL или сам LiteLLM при другой схеме имени. Прокси LiteLLM не поднимается. Имена вроде `anthropic/...` в этой поставке не конфигурируются YAML-ом шлюза: базовый URL один.
+`/model` сохраняет провайдер диалога на сервере. Ключ пишется в `model-secrets.json` с правами `0600` и не возвращается API. Модели агентов этой командой не меняются. Их по-прежнему меняет `PATCH` или `/model agent`.
+
+Подключены каталогом, через LiteLLM, без отдельного прокси: OpenAI, Anthropic, Gemini, xAI, DeepSeek, Z.ai, OpenRouter, Ollama и произвольный OpenAI-совместимый URL. Anthropic идёт родным префиксом `anthropic/`. Остальные — `openai/<модель>` и официальный `api_base`.
+
+Проверка — один короткий запрос «pong». Пока ключа нет, она не выполнялась. `test_live_provider_when_configured` по-прежнему пропускается.
+
+`/consult` отдаёт поток SSE, если клиент просит `stream: true`. Искусственной задержки нет. Обрыв ожидания в CLI не включает kill switch и не гарантирует отмену уже ушедшего HTTP-запроса.
+
+Расход диалога пишется в `budget_ledger` с `source=dialogue` и не смешивается с задачами. Неизвестная цена остаётся `null`.

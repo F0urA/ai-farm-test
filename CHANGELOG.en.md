@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.0 — 2026-12-09
+
+The lead model assigns work to the executors.
+
+- Plain text in `aifarm` goes to `POST /api/v1/lead`.
+- The model may create only `research_service`, `prepare_patch`, or `validate_patch`, only on a registered service, and only for an enabled agent that accepts that type.
+- An unknown type, a disabled agent, or the kill switch creates no task.
+- This reply is not streamed: the server checks the assignments before it answers.
+
+## 0.4.0 — 2026-12-09
+
+Dialogue-model setup without editing code.
+
+- Provider catalog through LiteLLM: OpenAI, Anthropic, Gemini, xAI, DeepSeek, Z.ai, OpenRouter, Ollama, and a custom OpenAI-compatible URL. A chat subscription is not a key.
+- `/model` saves the dialogue model. The key is not returned by the API and is not written to history. Agent models stay as they are.
+- `/consult` sends the last 8 turns and a farm snapshot. It is told not to invent missing facts. On request it returns SSE with no artificial delay.
+- Dialogue spend is separate from tasks (`source=dialogue`). An unknown price is not shown as zero.
+- `/session clear` deletes local messages after confirmation.
+- If `bubblewrap` cannot create a namespace, patch validation runs as a process with farm secrets removed and says so in the report.
+- No live provider was called: there is no key. Full pytest: 53 passed, 1 skipped.
+
 ## 0.3.0 — 2026-12-09
 
 A terminal client instead of a web UI.

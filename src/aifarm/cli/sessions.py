@@ -75,6 +75,11 @@ def save_session(row: dict) -> None:
     _save(rows)
 
 
+def clear_messages(row: dict) -> None:
+    row["messages"] = []
+    save_session(row)
+
+
 def delete_session(session_id: str) -> bool:
     rows = _load()
     kept = [row for row in rows if row["id"] != session_id]

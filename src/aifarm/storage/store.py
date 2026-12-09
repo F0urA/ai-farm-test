@@ -795,12 +795,13 @@ class FarmStore:
     def add_usage(
         self,
         *,
-        agent_id: UUID,
-        task_id: UUID,
+        agent_id: UUID | None,
+        task_id: UUID | None,
         model: str,
         prompt_tokens: int,
         completion_tokens: int,
         cost_micro: int | None = None,
+        source: str = "task",
     ) -> None:
         """cost_micro None means the provider did not return a price. It is not stored as zero."""
 
@@ -809,11 +810,13 @@ class FarmStore:
             conn.execute(
                 """
                 INSERT INTO budget_ledger (
-                    id, agent_id, task_id, model, prompt_tokens, completion_tokens, cost_micro, cost_known
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    id, agent_id, task_id, model, prompt_tokens, completion_tokens, cost_micro, cost_known, source
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
-                (uuid4(), agent_id, task_id, model, prompt_tokens, completion_tokens, cost_micro, known),
+                (uuid4(), agent_id, task_id, model, prompt_tokens, completion_tokens, cost_micro, known, source),
             )
+            if task_id is None:
+                return
             if known:
                 conn.execute(
                     """
@@ -854,10 +857,30 @@ class FarmStore:
 
         return {
             "farm": self.usage_for_farm().model_dump(),
+            "tasks": self._usage_where("source = 'task' OR source IS NULL"),
+            "dialogue": self._usage_where("source = 'dialogue'"),
             "by_agent": self._usage_grouped("agent_id"),
             "by_model": self._usage_grouped("model"),
             "by_task": self._usage_grouped("task_id"),
         }
+
+    def _usage_where(self, clause: str) -> dict:
+        with self.tx() as conn:
+            row = conn.execute(
+                f"""
+                SELECT COALESCE(sum(prompt_tokens), 0) AS prompt_tokens,
+                       COALESCE(sum(completion_tokens), 0) AS completion_tokens,
+                       COALESCE(sum(cost_micro) FILTER (WHERE cost_known), 0) AS cost_known_micro,
+                       count(*) FILTER (WHERE NOT cost_known) AS unknown_cost_calls,
+                       count(*) AS calls
+                FROM budget_ledger
+                WHERE {clause}
+                """
+            ).fetchone()
+        usage = _usage_row(row)
+        body = usage.model_dump()
+        body["calls"] = int(row["calls"] or 0)
+        return body
 
     def _usage_grouped(self, column: str) -> list[dict]:
         if column not in {"agent_id", "model", "task_id"}:

@@ -218,10 +218,17 @@ def cmd_doctor(shell, args: list[str]) -> None:
         shell.note(f"version compatible ({client_version} / {server_version or 'unknown'})")
     shell.note(f"worker={_worker_text(control.get('worker_heartbeat'))}")
     dialogue = control.get("dialogue") or {}
-    if dialogue.get("configured"):
-        shell.note(f"dialogue model={dialogue.get('model') or '(server default missing)'} streamed={dialogue.get('streamed')}")
+    shell.note(
+        f"gateway provider={dialogue.get('provider') or '-'} model={dialogue.get('model') or '-'} "
+        f"key={'set' if dialogue.get('key_set') else 'missing'}"
+    )
+    last = dialogue.get("last_check")
+    if not last:
+        shell.note("provider check: not run")
     else:
-        shell.warn("Dialogue model is not configured on the server. Chat will not invent an answer.")
+        shell.note(f"provider check: {'ok' if last.get('ok') else 'failed'} ({last.get('detail', '')})")
+    if not dialogue.get("configured"):
+        shell.warn("Dialogue model is not configured. Chat will not invent an answer. Use /model.")
 
 
 def cmd_version(shell, args: list[str]) -> None:
@@ -387,16 +394,106 @@ def cmd_models(shell, args: list[str]) -> None:
         rows.append([model, "agent assignment", "server endpoint"])
     rows.append([shell.dialog_model or "(unset)", "this CLI dialogue only", "does not change agents"])
     shell.console.print(table("Models", ["Model", "Used for", "Provider"], rows))
-    shell.note("Changing /model does not retarget the farm. There is still one server endpoint.")
+    shell.note("The dialogue provider is separate from the model stored on each agent.")
 
 
 def cmd_model(shell, args: list[str]) -> None:
-    if not args:
-        shell.note(f"Dialogue model is {shell.dialog_model or '(unset)'}.")
+    if args and args[0] == "agent":
+        _model_agent(shell, args[1:])
         return
-    shell.dialog_model = args[0]
+    if args and args[0] == "check":
+        result = shell.client.check_model({})
+        shell.note(
+            f"ok={result.get('ok')} model={result.get('model')} "
+            f"tokens={result.get('prompt_tokens')}+{result.get('completion_tokens')} "
+            f"cost={result.get('cost_micro') if result.get('cost_micro') is not None else 'unknown'} "
+            f"elapsed_ms={result.get('elapsed_ms')} error={result.get('error', '')}"
+        )
+        return
+    if args and args[0] == "show":
+        _model_show(shell)
+        return
+    if not args and shell.interactive:
+        _model_wizard(shell)
+        return
+    _model_show(shell)
+
+
+def _model_show(shell) -> None:
+    catalog = shell.client.models()
+    dialogue = catalog.get("dialogue") or {}
+    shell.note(
+        f"dialogue provider={dialogue.get('provider') or '-'} model={dialogue.get('model') or '-'} "
+        f"key={'set' if dialogue.get('key_set') else 'missing'} fallback={dialogue.get('fallback_model') or '-'}"
+    )
+    rows = [[item.get("id"), item.get("label"), "yes" if item.get("key_required") else "no"] for item in catalog.get("providers") or []]
+    shell.console.print(table("Providers", ["Id", "Name", "Key required"], rows))
+    agent_rows = [[item.get("name"), item.get("model"), item.get("fallback_model") or ""] for item in catalog.get("agents") or []]
+    shell.console.print(table("Agent models", ["Agent", "Model", "Fallback"], agent_rows))
+    shell.note("Changing the dialogue model does not change these agent rows.")
+
+
+def _model_agent(shell, args: list[str]) -> None:
+    if len(args) < 2:
+        shell.warn("Usage: /model agent <name> <model>")
+        return
+    agent = _resolve_agent(shell, args[0])
+    if agent is None:
+        return
+    if not shell.confirm(f"Set only {agent.get('name')} to model {args[1]}?"):
+        shell.note("Not changed.")
+        return
+    updated = shell.client.patch_agent(agent["id"], {"model": args[1]})
+    shell.note(f"Server model for {updated.get('name')} is {updated.get('model')}. Dialogue model was not changed.")
+
+
+def _model_wizard(shell) -> None:
+    catalog = shell.client.models()
+    providers = catalog.get("providers") or []
+    if shell.answers:
+        chosen = shell.answers.pop(0)
+    else:
+        from prompt_toolkit.shortcuts import radiolist_dialog
+
+        chosen = radiolist_dialog(
+            title="Provider",
+            text="API access only. A chat subscription is not a key.",
+            values=[(item["id"], f"{item['label']} — {item['note']}") for item in providers],
+        ).run()
+    spec = next((item for item in providers if item["id"] == chosen), None)
+    if spec is None:
+        shell.warn("No provider selected.")
+        return
+    shell.note(spec["note"])
+    base_url = shell.ask("Base URL", default=spec.get("default_base_url") or "")
+    model = shell.ask("Model name")
+    fallback = shell.ask("Fallback model on the same provider", default="")
+    api_key = None
+    if spec.get("key_required"):
+        api_key = shell.ask_secret("API key")
+        if not api_key:
+            shell.warn("No key entered. Nothing was saved.")
+            return
+    body = {
+        "provider": spec["id"],
+        "model": model,
+        "base_url": base_url,
+        "fallback_model": fallback,
+        "api_key": api_key,
+    }
+    shell.note("One short live check will ask the provider to reply pong.")
+    result = shell.client.check_model(body)
+    shell.note(
+        f"ok={result.get('ok')} text={result.get('text') or result.get('error')} "
+        f"elapsed_ms={result.get('elapsed_ms')}"
+    )
+    if not shell.confirm("Save this as the dialogue model? Other agents stay unchanged."):
+        shell.note("Not saved.")
+        return
+    saved = shell.client.save_dialogue(body)
+    shell.dialog_model = saved.get("model") or model
     shell.save_dialog_model()
-    shell.note("Saved for this CLI. Agent models were not changed.")
+    shell.note("Dialogue model saved. The key is not shown.")
 
 
 def cmd_budget(shell, args: list[str]) -> None:
@@ -490,8 +587,20 @@ def cmd_sessions(shell, args: list[str]) -> None:
 
 
 def cmd_session(shell, args: list[str]) -> None:
+    if args and args[0] == "clear":
+        if shell.session is None:
+            shell.warn("No session.")
+            return
+        if not shell.confirm("Clear this session's messages?"):
+            shell.note("Not cleared.")
+            return
+        from aifarm.cli.sessions import clear_messages
+
+        clear_messages(shell.session)
+        shell.note("Messages cleared. Server tasks were not touched.")
+        return
     if not args:
-        shell.warn("Usage: /session <id>")
+        shell.warn("Usage: /session <id> or /session clear")
         return
     found = get_session(args[0])
     if found is None:

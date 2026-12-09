@@ -1,6 +1,6 @@
 [project]
 name = "aifarm"
-version = "0.3.0"
+version = "0.5.0"
 description = "Control plane for a multi-agent farm used on the operator's own lab services."
 readme = "README.md"
 requires-python = ">=3.12"

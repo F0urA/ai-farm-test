@@ -159,6 +159,13 @@ class Shell:
 
         return ask(f"{label}: ", default=default).strip()
 
+    def ask_secret(self, label: str) -> str:
+        if self.answers:
+            return self.answers.pop(0)
+        from prompt_toolkit import prompt as ask
+
+        return ask(f"{label}: ", is_password=True).strip()
+
     def save_dialog_model(self) -> None:
         settings = load_settings()
         settings.dialog_model = self.dialog_model
@@ -173,17 +180,36 @@ class Shell:
             for item in self.session.get("messages") or []
             if item.get("role") in {"user", "assistant"}
         ]
+        messages = messages[-8:]
         try:
-            result = self.client.consult(messages, self.dialog_model or None)
+            result = self.client.lead(messages, self.dialog_model or None)
+        except KeyboardInterrupt:
+            self.note(
+                "Wait cancelled. The provider call may continue until its timeout. "
+                "The worker was not stopped and the kill switch was not turned on."
+            )
+            return
         except ApiError as exc:
             self.warn(exc.detail if exc.status else f"{exc.detail}. The CLI is still open.")
             return
-        self.note("Complete reply from the server. Streaming is not supported, so this is not delayed on purpose.")
-        rendered = plain(result.get("text") or "", secrets=self.secrets)
-        self.console.print(Markdown(rendered))
+        say = plain(result.get("say") or "", secrets=self.secrets)
+        if say:
+            self.console.print(Markdown(say))
+        for row in result.get("assignments") or []:
+            if row.get("ok"):
+                self.note(
+                    f"Assigned {row.get('task_type')} on {row.get('service')} "
+                    f"to {row.get('agent') or 'the queue'} task {row.get('task_id')}"
+                )
+            else:
+                self.warn(f"Not assigned: {row.get('error')}")
         cost = result.get("cost_micro")
-        self.note(f"model={result.get('model')} tokens={result.get('prompt_tokens')}+{result.get('completion_tokens')} cost={cost if cost is not None else 'unknown'}")
-        remember(self.session, role="assistant", text=rendered, secrets=self.secrets)
+        self.note(
+            f"lead model={result.get('model')} tokens={result.get('prompt_tokens')}+{result.get('completion_tokens')} "
+            f"cost={cost if cost is not None else 'unknown'} streamed=false"
+        )
+        if say:
+            remember(self.session, role="assistant", text=say, secrets=self.secrets)
 
 
 def run_repl(shell: Shell) -> None:

@@ -79,6 +79,71 @@ class MissingModel(ModelClient):
         raise RuntimeError("LLM_BASE_URL is not set. Refusing to pretend a provider answered.")
 
 
+def call_provider(
+    *,
+    provider: str,
+    model: str,
+    base_url: str,
+    api_key: str,
+    messages: list[dict],
+    max_tokens: int,
+    timeout: int = 60,
+    fallback_model: str = "",
+) -> ModelResult:
+    """One real provider call. Fallback uses the same provider and key, not a second vendor."""
+
+    from aifarm.models.providers import build_litellm_kwargs
+
+    import litellm
+
+    try:
+        kwargs = build_litellm_kwargs(provider=provider, model=model, base_url=base_url, api_key=api_key)
+        return _from_response(litellm.completion(messages=messages, max_tokens=max_tokens, timeout=timeout, **kwargs), model)
+    except Exception:
+        if not fallback_model or fallback_model == model:
+            raise
+        kwargs = build_litellm_kwargs(provider=provider, model=fallback_model, base_url=base_url, api_key=api_key)
+        return _from_response(
+            litellm.completion(messages=messages, max_tokens=max_tokens, timeout=timeout, **kwargs),
+            fallback_model,
+        )
+
+
+def stream_provider(
+    *,
+    provider: str,
+    model: str,
+    base_url: str,
+    api_key: str,
+    messages: list[dict],
+    max_tokens: int,
+    timeout: int = 60,
+):
+    """Yield text fragments, then one ModelResult. No artificial delay. No fallback mid-stream."""
+
+    from aifarm.models.providers import build_litellm_kwargs
+
+    import litellm
+
+    kwargs = build_litellm_kwargs(provider=provider, model=model, base_url=base_url, api_key=api_key)
+    chunks = litellm.completion(messages=messages, max_tokens=max_tokens, timeout=timeout, stream=True, **kwargs)
+    parts: list[str] = []
+    last = None
+    for chunk in chunks:
+        last = chunk
+        choices = getattr(chunk, "choices", None) or []
+        if not choices:
+            continue
+        delta = getattr(choices[0], "delta", None)
+        text = getattr(delta, "content", None) or ""
+        if text:
+            parts.append(text)
+            yield text
+    yield _from_response(last, model, text="".join(parts)) if last is not None else ModelResult(
+        text="".join(parts), prompt_tokens=0, completion_tokens=0, model=model, cost_micro=None
+    )
+
+
 def _call(litellm, model: str, messages, max_tokens: int, timeout: int, base_url: str, api_key: str) -> ModelResult:
     response = litellm.completion(
         model=f"openai/{model}",
@@ -89,6 +154,14 @@ def _call(litellm, model: str, messages, max_tokens: int, timeout: int, base_url
         api_key=api_key or "missing",
     )
     text = response.choices[0].message.content or ""
+    return _from_response(response, model, text=text)
+
+
+def _from_response(response, model: str, text: str | None = None) -> ModelResult:
+    if text is None:
+        choices = getattr(response, "choices", None) or []
+        message = getattr(choices[0], "message", None) if choices else None
+        text = getattr(message, "content", None) or ""
     usage = getattr(response, "usage", None)
     prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
     completion = int(getattr(usage, "completion_tokens", 0) or 0)
