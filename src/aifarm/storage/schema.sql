@@ -189,3 +189,6 @@ INSERT INTO control_flags (key, value) VALUES
     ('orchestration_mode', '"auto"'),
     ('schema_version', '{"version": 1}')
 ON CONFLICT (key) DO NOTHING;
+
+ALTER TABLE budget_ledger ADD COLUMN IF NOT EXISTS cost_known BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE budget_ledger ALTER COLUMN cost_micro DROP NOT NULL;

@@ -19,9 +19,12 @@ def remaining_tokens(store: FarmStore, agent: Agent, task: Task) -> int:
     remaining = min(agent.token_limit - agent_used, task_limit - task_used)
     if farm_remaining is not None:
         remaining = min(remaining, farm_remaining)
-    agent_cost = store.usage_for_agent(agent.id).cost_micro
-    if agent.budget_limit_micro and agent_cost >= agent.budget_limit_micro:
-        return 0
+    usage = store.usage_for_agent(agent.id)
+    if agent.budget_limit_micro:
+        if usage.unknown_cost_calls:
+            raise BudgetExceeded("provider did not return a cost; refusing to treat it as zero")
+        if usage.cost_known_micro >= agent.budget_limit_micro:
+            return 0
     return max(remaining, 0)
 
 
@@ -40,7 +43,7 @@ def record_usage(
     model: str,
     prompt_tokens: int,
     completion_tokens: int,
-    cost_micro: int = 0,
+    cost_micro: int | None = None,
 ) -> None:
     store.add_usage(
         agent_id=agent_id,

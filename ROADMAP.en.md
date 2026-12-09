@@ -1,6 +1,6 @@
 # Next
 
-0.1.0 is the first-delivery core. On Ubuntu `192.168.76.133` the stack comes up, `/health` returns `ok`, and the control-plane smoke passed.
+0.3.0 adds the `aifarm` terminal client instead of a web UI. A web UI is still not planned. Next is RBAC, a provider registry, and a real event stream if operators need one.
 
 1. Re-run the GitHub Actions Compose job with the token set for the whole job.
 2. One live run with `LLM_BASE_URL`, as a test that is not skipped.

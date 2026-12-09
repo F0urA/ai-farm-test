@@ -1,6 +1,6 @@
 # AI Farm
 
-Control plane for several AI agents that review the operator's own lab services. Version 0.1.0.
+Control plane for several AI agents that review the operator's own lab services. Version 0.3.0.
 
 The farm is not an attack tool. It reads a service tree, prepares a change in a separate git worktree, and runs that service's own tests. It does not rewrite the service directory.
 
@@ -8,16 +8,18 @@ The farm is not an attack tool. It reads a service tree, prepares a change in a 
 
 - REST API and a separate worker process.
 - PostgreSQL for agents, the queue, findings, patches, budget, and audit.
-- Agent lifecycle with desired and actual state: enable, disable, pause, graceful stop, force stop.
-- A queue that uses `FOR UPDATE SKIP LOCKED`, plus cancel, reassign, and recovery when the worker starts.
+- Agent lifecycle with desired and actual state: enable, disable, pause, graceful stop, force stop. Commands compare the stored state so two overlapping commands do not overwrite each other.
+- A profile uses those same commands. Standby moves a running agent to `STOPPING` and cancels at the next step. It does not flip the agent to `DISABLED` while the call is still running.
+- A queue that uses `FOR UPDATE SKIP LOCKED`, plus cancel, reassign, and recovery when the worker starts. One worker process is the supported deployment.
 - One runtime per task: LangGraph. The farm orchestrator is ordinary code, not a model.
 - Model gateway: LiteLLM against any OpenAI-compatible endpoint.
 - Three executors loaded from configuration: code review, a worktree patch, and `unittest` with no model call.
 - Seven profiles. `traffic_monitoring` enables nothing, because traffic agents are not in this version.
 - A global kill switch. The API keeps answering.
 - Tests against PostgreSQL 16.
+- A terminal client, `aifarm`: a REPL, slash commands, and a connection to the API. It does not open the database and it does not stop the worker. See [docs/en/cli.md](docs/en/cli.md).
 
-## Not in 0.1.0
+## Not in 0.2.0
 
 No UI, Redis, Kubernetes, vector search, Tulip, Suricata, Zeek, SSH, WAF, or external CLIs (Codex, Claude Code, Grok, and others). No multi-user RBAC. Semgrep is not installed in the image: the tool exists and, without the binary, reports that it did not scan. It does not download rules.
 

@@ -4,7 +4,7 @@ Prefix `/api/v1`. Except for `/health`, send `Authorization: Bearer <FARM_API_TO
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/health` | `{"status":"ok"}`, no token. Database failure returns 503. |
+| GET | `/health` | `{"status":"ok","version":"..."}`, no token. Database failure returns 503. |
 | GET | `/metrics` | Prometheus. |
 | GET, POST | `/api/v1/agents` | List and create. A new agent is `DISABLED`. |
 | GET, PATCH, DELETE | `/api/v1/agents/{id}` | Read, change model and limits, soft-delete. |
@@ -17,13 +17,16 @@ Prefix `/api/v1`. Except for `/health`, send `Authorization: Bearer <FARM_API_TO
 | GET, POST | `/api/v1/services` | Registry. `root_path` must sit under an allowed root. |
 | POST | `/api/v1/services/{id}/analysis` | `{"enabled":true\|false}`. |
 | GET | `/api/v1/profiles` | Profiles stored in the database. |
-| POST | `/api/v1/profiles/{name}/apply` | Apply without a restart. |
+| GET | `/api/v1/profiles/{name}/preview` | Commands the profile would run. Changes nothing. |
+| POST | `/api/v1/profiles/{name}/apply` | Apply through the lifecycle. A second call is idempotent. |
+| GET | `/api/v1/usage` | Tokens and cost by farm, agent, model, and task. `cost_micro` is null when a price is unknown. |
+| POST | `/api/v1/consult` | Explain a farm snapshot. It cannot change agents or tasks. 409 when no model is configured. One complete reply, no stream. |
 | GET | `/api/v1/findings` | Findings. |
 | GET | `/api/v1/patches` | Patches and the validation verdict. |
 | GET | `/api/v1/approvals` | Pending and decided. |
 | POST | `/api/v1/approvals/{id}` | `{"decision":"approve\|reject"}`. |
 | GET | `/api/v1/audit` | Recent events. |
-| GET | `/api/v1/control` | Kill switch, autonomy, mode. |
+| GET | `/api/v1/control` | Kill switch, autonomy, mode, and explicit limits (one worker, a model HTTP call is not aborted). |
 | POST | `/api/v1/control/kill` | Turn the kill switch on. |
 | POST | `/api/v1/control/resume` | Turn it off. Disabled agents stay disabled. |
 

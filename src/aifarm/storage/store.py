@@ -25,6 +25,29 @@ def _json(value):
     return Jsonb(value)
 
 
+_USAGE_SQL = """
+SELECT COALESCE(sum(prompt_tokens), 0) AS prompt_tokens,
+       COALESCE(sum(completion_tokens), 0) AS completion_tokens,
+       COALESCE(sum(cost_micro) FILTER (WHERE cost_known), 0) AS cost_known_micro,
+       count(*) FILTER (WHERE NOT cost_known) AS unknown_cost_calls
+FROM budget_ledger
+"""
+
+
+def _usage_row(row) -> "Usage":
+    from aifarm.domain.schemas import Usage
+
+    unknown = int(row["unknown_cost_calls"] or 0)
+    known = int(row["cost_known_micro"] or 0)
+    return Usage(
+        prompt_tokens=int(row["prompt_tokens"] or 0),
+        completion_tokens=int(row["completion_tokens"] or 0),
+        cost_known_micro=known,
+        unknown_cost_calls=unknown,
+        cost_micro=None if unknown else known,
+    )
+
+
 def _loads(value, default):
     """psycopg already decodes jsonb. Only parse a raw JSON document left as text."""
 
@@ -210,6 +233,37 @@ class FarmStore:
         with self.tx() as conn:
             rows = conn.execute(sql).fetchall()
         return [_agent(row) for row in rows]
+
+    def cas_agent_state(
+        self,
+        agent_id: UUID,
+        expected_desired: DesiredState,
+        expected_actual: ActualState,
+        desired: DesiredState,
+        actual: ActualState,
+    ) -> Agent | None:
+        """Write a lifecycle transition only if nobody else changed the state first."""
+
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                UPDATE agents
+                SET desired_state = %s, actual_state = %s, updated_at = now()
+                WHERE id = %s
+                  AND desired_state = %s
+                  AND actual_state = %s
+                  AND deleted_at IS NULL
+                RETURNING *
+                """,
+                (
+                    desired.value,
+                    actual.value,
+                    agent_id,
+                    expected_desired.value,
+                    expected_actual.value,
+                ),
+            ).fetchone()
+        return _agent(row) if row else None
 
     def save_agent(self, agent: Agent, *, bump_config: bool = False) -> Agent:
         with self.tx() as conn:
@@ -422,7 +476,8 @@ class FarmStore:
                 return None
             if agent_row["desired_state"] != DesiredState.IDLE.value:
                 return None
-            if agent_row["actual_state"] != ActualState.IDLE.value:
+            # IDLE claims the first task. RUNNING claims another only while under max_parallel_tasks.
+            if agent_row["actual_state"] not in {ActualState.IDLE.value, ActualState.RUNNING.value}:
                 return None
             busy = conn.execute(
                 """
@@ -745,28 +800,43 @@ class FarmStore:
         model: str,
         prompt_tokens: int,
         completion_tokens: int,
-        cost_micro: int = 0,
+        cost_micro: int | None = None,
     ) -> None:
+        """cost_micro None means the provider did not return a price. It is not stored as zero."""
+
+        known = cost_micro is not None
         with self.tx() as conn:
             conn.execute(
                 """
                 INSERT INTO budget_ledger (
-                    id, agent_id, task_id, model, prompt_tokens, completion_tokens, cost_micro
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    id, agent_id, task_id, model, prompt_tokens, completion_tokens, cost_micro, cost_known
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 """,
-                (uuid4(), agent_id, task_id, model, prompt_tokens, completion_tokens, cost_micro),
+                (uuid4(), agent_id, task_id, model, prompt_tokens, completion_tokens, cost_micro, known),
             )
-            conn.execute(
-                """
-                UPDATE tasks
-                SET prompt_tokens = prompt_tokens + %s,
-                    completion_tokens = completion_tokens + %s,
-                    cost_micro = cost_micro + %s,
-                    updated_at = now()
-                WHERE id = %s
-                """,
-                (prompt_tokens, completion_tokens, cost_micro, task_id),
-            )
+            if known:
+                conn.execute(
+                    """
+                    UPDATE tasks
+                    SET prompt_tokens = prompt_tokens + %s,
+                        completion_tokens = completion_tokens + %s,
+                        cost_micro = cost_micro + %s,
+                        updated_at = now()
+                    WHERE id = %s
+                    """,
+                    (prompt_tokens, completion_tokens, cost_micro, task_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE tasks
+                    SET prompt_tokens = prompt_tokens + %s,
+                        completion_tokens = completion_tokens + %s,
+                        updated_at = now()
+                    WHERE id = %s
+                    """,
+                    (prompt_tokens, completion_tokens, task_id),
+                )
 
     def usage_for_agent(self, agent_id: UUID) -> Usage:
         return self._usage("agent_id", agent_id)
@@ -776,19 +846,41 @@ class FarmStore:
 
     def usage_for_farm(self) -> Usage:
         with self.tx() as conn:
-            row = conn.execute(
-                """
-                SELECT COALESCE(sum(prompt_tokens), 0) AS prompt_tokens,
+            row = conn.execute(_USAGE_SQL).fetchone()
+        return _usage_row(row)
+
+    def usage_report(self) -> dict:
+        """Totals an operator can read. Unknown prices stay null, not zero."""
+
+        return {
+            "farm": self.usage_for_farm().model_dump(),
+            "by_agent": self._usage_grouped("agent_id"),
+            "by_model": self._usage_grouped("model"),
+            "by_task": self._usage_grouped("task_id"),
+        }
+
+    def _usage_grouped(self, column: str) -> list[dict]:
+        if column not in {"agent_id", "model", "task_id"}:
+            raise ValueError(column)
+        with self.tx() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT {column} AS bucket,
+                       COALESCE(sum(prompt_tokens), 0) AS prompt_tokens,
                        COALESCE(sum(completion_tokens), 0) AS completion_tokens,
-                       COALESCE(sum(cost_micro), 0) AS cost_micro
+                       COALESCE(sum(cost_micro) FILTER (WHERE cost_known), 0) AS cost_known_micro,
+                       count(*) FILTER (WHERE NOT cost_known) AS unknown_cost_calls
                 FROM budget_ledger
+                GROUP BY {column}
+                ORDER BY {column}
                 """
-            ).fetchone()
-        return Usage(
-            prompt_tokens=int(row["prompt_tokens"]),
-            completion_tokens=int(row["completion_tokens"]),
-            cost_micro=int(row["cost_micro"]),
-        )
+            ).fetchall()
+        report = []
+        for row in rows:
+            usage = _usage_row(row)
+            bucket = row["bucket"]
+            report.append({"key": None if bucket is None else str(bucket), **usage.model_dump()})
+        return report
 
     def upsert_profile(self, name: str, body: dict) -> None:
         with self.tx() as conn:
@@ -820,16 +912,13 @@ class FarmStore:
                 f"""
                 SELECT COALESCE(sum(prompt_tokens), 0) AS prompt_tokens,
                        COALESCE(sum(completion_tokens), 0) AS completion_tokens,
-                       COALESCE(sum(cost_micro), 0) AS cost_micro
+                       COALESCE(sum(cost_micro) FILTER (WHERE cost_known), 0) AS cost_known_micro,
+                       count(*) FILTER (WHERE NOT cost_known) AS unknown_cost_calls
                 FROM budget_ledger WHERE {column} = %s
                 """,
                 (value,),
             ).fetchone()
-        return Usage(
-            prompt_tokens=int(row["prompt_tokens"]),
-            completion_tokens=int(row["completion_tokens"]),
-            cost_micro=int(row["cost_micro"]),
-        )
+        return _usage_row(row)
 
     def _flag_in_tx(self, conn, key: str):
         row = conn.execute("SELECT value FROM control_flags WHERE key = %s", (key,)).fetchone()

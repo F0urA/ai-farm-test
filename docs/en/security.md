@@ -1,4 +1,4 @@
-# Security 0.1.0
+# Security 0.2.0
 
 ## Implemented
 
@@ -6,7 +6,7 @@
 - The model key is passed only to LiteLLM. It is not logged.
 - Tools get no shell. Arguments are not concatenated into a command line.
 - Reads and writes stay inside the snapshot or the worktree. Leaving the directory is denied.
-- The validator runs a fixed argv: the current interpreter and `unittest discover`. The command stored on the service row is ignored.
+- The validator runs a fixed argv: the current interpreter and `unittest discover`. The command stored on the service row is ignored. `DATABASE_URL`, `FARM_API_TOKEN`, and the `LLM_*` variables are removed from the environment first. When `bubblewrap` is installed the process also has no network, and files outside the worktree are read-only. A worktree by itself is not a sandbox.
 - A service registered through the API must sit under `fixture_dir` or `data_dir`.
 - File contents are passed to the model as data. The prompt says not to follow instructions found in files.
 - Effective autonomy is the stricter of the farm mode and the agent mode. An agent cannot loosen farm policy.
