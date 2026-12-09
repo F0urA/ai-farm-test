@@ -433,6 +433,41 @@ def _model_show(shell) -> None:
     shell.note("Changing the dialogue model does not change these agent rows.")
 
 
+def _chatgpt_sign_in(shell, spec: dict) -> None:
+    from aifarm.cli.chatgpt_login import sign_in
+
+    shell.note("A browser opens on this machine. Allow ChatGPT plan usage. Nothing is pasted, and the token is not printed.")
+    try:
+        signed = sign_in()
+    except Exception as exc:
+        shell.warn(str(exc))
+        return
+    if not signed.get("plan_usage"):
+        shell.warn("Signed in, but plan usage was not granted. Nothing was saved.")
+        return
+    for row in signed.get("models") or []:
+        shell.note(f"{row.get('slug')}  {row.get('display_name')}")
+    model = shell.ask("Model slug from the list above")
+    if not model:
+        shell.warn("No model selected. Nothing was saved.")
+        return
+    if not shell.confirm("Save this ChatGPT sign-in as the lead model? Agent models stay unchanged."):
+        shell.note("Not saved.")
+        return
+    saved = shell.client.save_dialogue(
+        {
+            "provider": "chatgpt",
+            "model": model,
+            "base_url": spec.get("default_base_url") or "",
+            "fallback_model": "",
+            "chatgpt": signed["chatgpt"],
+        }
+    )
+    shell.dialog_model = saved.get("model") or model
+    shell.save_dialog_model()
+    shell.note("ChatGPT plan usage saved for the lead model. The token was not shown.")
+
+
 def _model_agent(shell, args: list[str]) -> None:
     if len(args) < 2:
         shell.warn("Usage: /model agent <name> <model>")
@@ -465,6 +500,9 @@ def _model_wizard(shell) -> None:
         shell.warn("No provider selected.")
         return
     shell.note(spec["note"])
+    if spec["id"] == "chatgpt":
+        _chatgpt_sign_in(shell, spec)
+        return
     base_url = shell.ask("Base URL", default=spec.get("default_base_url") or "")
     model = shell.ask("Model name")
     fallback = shell.ask("Fallback model on the same provider", default="")

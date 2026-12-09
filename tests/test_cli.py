@@ -123,7 +123,7 @@ def test_version_flag(capsys):
     from aifarm.cli.main import main
 
     main(["--version"])
-    assert "0.5.0" in capsys.readouterr().out
+    assert "0.5.1" in capsys.readouterr().out
 
 
 def test_help_flag(capsys):

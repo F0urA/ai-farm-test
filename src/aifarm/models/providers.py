@@ -24,11 +24,19 @@ PROVIDERS: dict[str, ProviderSpec] = {
     item.id: item
     for item in (
         ProviderSpec(
+            "chatgpt",
+            "ChatGPT subscription",
+            "https://api.openai.com/v1",
+            False,
+            "Sign in with ChatGPT. Plus or Pro plan usage, via OpenAI OAuth. Not a pasted API key and not a browser cookie.",
+            "chatgpt",
+        ),
+        ProviderSpec(
             "openai",
-            "OpenAI",
+            "OpenAI API key",
             "https://api.openai.com/v1",
             True,
-            "API key from the OpenAI platform. A ChatGPT subscription is not a key.",
+            "API key from the OpenAI platform. A ChatGPT subscription is not this key.",
             "openai",
         ),
         ProviderSpec(
@@ -116,6 +124,8 @@ def build_litellm_kwargs(*, provider: str, model: str, base_url: str, api_key: s
     spec = PROVIDERS.get(provider)
     if spec is None:
         raise ValueError(f"unknown provider {provider}")
+    if spec.wire == "chatgpt":
+        raise ValueError("ChatGPT plan usage does not use an API key")
     name = model.strip()
     if not name:
         raise ValueError("model name is empty")

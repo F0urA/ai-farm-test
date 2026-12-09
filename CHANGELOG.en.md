@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 — 2026-12-09
+
+The lead model can use a ChatGPT subscription.
+
+- The `chatgpt` provider opens OpenAI's official OAuth flow on `127.0.0.1`. Browser cookies are not read.
+- Usage is charged to a Plus or Pro plan only after the user grants `chatgpt.tokens.use.direct`.
+- The call uses the public Responses API as a stream, which OpenAI requires. Assignments are still checked before a task is created.
+- The token is not printed and is not returned by the API. An OpenAI platform key remains a separate provider. Executors still use `LLM_BASE_URL`.
+
 ## 0.5.0 — 2026-12-09
 
 The lead model assigns work to the executors.
