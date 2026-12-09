@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 — 2026-12-09
+
+A terminal client instead of a web UI.
+
+- `aifarm` opens a prompt_toolkit and Rich REPL. `python -m aifarm api|worker` is unchanged.
+- The client uses only REST. Closing it, and Ctrl+C, do not turn on the kill switch and do not stop the worker.
+- Slash commands cover agents, tasks, profiles, spend, and local sessions. `/restart`, `/providers`, and `/logs` are explicitly unavailable: the API has no such operations.
+- The token is stored in the keyring or in a mode-0600 file, not in shell history.
+- `POST /api/v1/consult` explains a farm snapshot and cannot change it. Without `LLM_BASE_URL` the status is 409. There is no stream.
+- The worker writes `worker_heartbeat`. `/health` returns the version.
+- CLI tests: 10 new ones. The full PostgreSQL 16 suite including them passed. The only skip is still the live provider.
+
 ## 0.2.0 — 2026-12-08
 
 The 0.1.0 core stays. States that disagreed with real work are fixed.

@@ -1,6 +1,6 @@
 # AI Farm
 
-Control plane for several AI agents that review the operator's own lab services. Version 0.2.0.
+Control plane for several AI agents that review the operator's own lab services. Version 0.3.0.
 
 The farm is not an attack tool. It reads a service tree, prepares a change in a separate git worktree, and runs that service's own tests. It does not rewrite the service directory.
 
@@ -17,6 +17,7 @@ The farm is not an attack tool. It reads a service tree, prepares a change in a 
 - Seven profiles. `traffic_monitoring` enables nothing, because traffic agents are not in this version.
 - A global kill switch. The API keeps answering.
 - Tests against PostgreSQL 16.
+- A terminal client, `aifarm`: a REPL, slash commands, and a connection to the API. It does not open the database and it does not stop the worker. See [docs/en/cli.md](docs/en/cli.md).
 
 ## Not in 0.2.0
 
