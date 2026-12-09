@@ -24,7 +24,12 @@ class ModelProfiles:
         secrets = self._secrets()
         dialogue = dict(public.get("dialogue") or self._from_env())
         key = secrets.get("dialogue") or self.settings.llm_api_key
-        dialogue["key_set"] = bool(key)
+        oauth = secrets.get("chatgpt") if isinstance(secrets.get("chatgpt"), dict) else {}
+        if dialogue.get("provider") == "chatgpt":
+            dialogue["key_set"] = bool(oauth.get("access_token")) and "chatgpt.tokens.use.direct" in (oauth.get("scopes") or [])
+            dialogue["plan_usage"] = dialogue["key_set"]
+        else:
+            dialogue["key_set"] = bool(key)
         dialogue.pop("api_key", None)
         return {
             "providers": _provider_rows(),
@@ -41,10 +46,24 @@ class ModelProfiles:
         if not provider or not model:
             return None
         secrets = self._secrets()
-        key = str(secrets.get("dialogue") or self.settings.llm_api_key or "")
+        key = str(secrets.get("dialogue") or "") if not isinstance(secrets.get("dialogue"), dict) else ""
+        if not key:
+            key = self.settings.llm_api_key or ""
         spec = PROVIDERS.get(provider)
         if spec is None:
             return None
+        oauth = secrets.get("chatgpt") if isinstance(secrets.get("chatgpt"), dict) else {}
+        if spec.wire == "chatgpt":
+            if "chatgpt.tokens.use.direct" not in (oauth.get("scopes") or []):
+                return None
+            return {
+                "provider": provider,
+                "model": model,
+                "base_url": "https://api.openai.com/v1",
+                "api_key": "",
+                "fallback_model": "",
+                "oauth": oauth,
+            }
         if spec.key_required and not key:
             return None
         return {
@@ -70,16 +89,35 @@ class ModelProfiles:
         public = self._public()
         public["dialogue"] = {
             "provider": provider,
-            "base_url": base_url,
+            "base_url": base_url or spec.default_base_url,
             "model": model,
             "fallback_model": fallback,
         }
         self._write_public(public)
-        if "api_key" in body and body.get("api_key"):
-            secrets = self._secrets()
+        secrets = self._secrets()
+        if spec.wire == "chatgpt":
+            bundle = body.get("chatgpt") if isinstance(body.get("chatgpt"), dict) else None
+            if bundle:
+                secrets["chatgpt"] = {
+                    "access_token": str(bundle.get("access_token") or ""),
+                    "refresh_token": str(bundle.get("refresh_token") or ""),
+                    "client_id": str(bundle.get("client_id") or ""),
+                    "expires_at": int(bundle.get("expires_at") or 0),
+                    "id_token": str(bundle.get("id_token") or ""),
+                    "scopes": list(bundle.get("scopes") or []),
+                }
+                self._write_secrets(secrets)
+        elif body.get("api_key"):
             secrets["dialogue"] = str(body["api_key"])
             self._write_secrets(secrets)
         return self.view()["dialogue"]
+
+    def replace_chatgpt(self, bundle: dict) -> None:
+        secrets = self._secrets()
+        current = secrets.get("chatgpt") if isinstance(secrets.get("chatgpt"), dict) else {}
+        current.update(bundle)
+        secrets["chatgpt"] = current
+        self._write_secrets(secrets)
 
     def remember_check(self, *, ok: bool, detail: str) -> None:
         public = self._public()

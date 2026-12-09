@@ -108,6 +108,7 @@ class ModelSaveBody(BaseModel):
     base_url: str = ""
     fallback_model: str = ""
     api_key: str | None = None
+    chatgpt: dict | None = None
 
 
 class ModelCheckBody(BaseModel):
@@ -320,18 +321,33 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
             raise HTTPException(status_code=409, detail="Dialogue model is not configured.")
         started = time.perf_counter()
         try:
-            result = call_provider(
-                provider=provider,
-                model=model_name,
-                base_url=base_url or "",
-                api_key=api_key or "",
-                messages=[{"role": "user", "content": "Reply with exactly the word pong and nothing else."}],
-                max_tokens=16,
-                timeout=30,
-                fallback_model=fallback or "",
-            )
+            if provider == "chatgpt":
+                from aifarm.services.lead import _complete
+
+                if current is None or current.get("provider") != "chatgpt":
+                    raise RuntimeError("ChatGPT plan usage is not granted. Sign in again and allow plan usage.")
+                result = _complete(
+                    current,
+                    [{"role": "user", "content": "Reply with exactly the word pong and nothing else."}],
+                    profiles,
+                )
+            else:
+                result = call_provider(
+                    provider=provider,
+                    model=model_name,
+                    base_url=base_url or "",
+                    api_key=api_key or "",
+                    messages=[{"role": "user", "content": "Reply with exactly the word pong and nothing else."}],
+                    max_tokens=16,
+                    timeout=30,
+                    fallback_model=fallback or "",
+                )
         except Exception as exc:
-            detail = _hide_secret(str(exc), api_key or "")
+            secret = api_key or ""
+            oauth = (current or {}).get("oauth") or {}
+            detail = _hide_secret(str(exc), secret)
+            detail = _hide_secret(detail, str(oauth.get("access_token") or ""))
+            detail = _hide_secret(detail, str(oauth.get("refresh_token") or ""))
             profiles.remember_check(ok=False, detail=detail)
             return {
                 "ok": False,
@@ -413,7 +429,7 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
         if body.model:
             call = dict(call)
             call["model"] = body.model.strip()
-        return lead_turn(store, call, _consult_messages(body.messages))
+        return lead_turn(store, call, _consult_messages(body.messages), ModelProfiles(settings))
 
     @app.get("/api/v1/findings", dependencies=[Depends(authorized)])
     def list_findings():
