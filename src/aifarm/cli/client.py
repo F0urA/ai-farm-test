@@ -148,6 +148,10 @@ class FarmClient:
         body = self.request("POST", "/api/v1/models/check", payload)
         return body if isinstance(body, dict) else {}
 
+    def lead(self, messages: list[dict], model: str | None = None) -> dict:
+        body = self.request("POST", "/api/v1/lead", {"messages": messages, "model": model})
+        return body if isinstance(body, dict) else {}
+
     def consult(self, messages: list[dict], model: str | None) -> dict:
         body = self.request("POST", "/api/v1/consult", {"messages": messages, "model": model, "stream": False})
         return body if isinstance(body, dict) else {}

@@ -400,6 +400,21 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
             "streamed": False,
         }
 
+    @app.post("/api/v1/lead", dependencies=[Depends(authorized)])
+    def lead(body: ConsultBody):
+        """Lead model assigns tasks. It cannot run tools or change the kill switch."""
+
+        from aifarm.models.profiles import ModelProfiles
+        from aifarm.services.lead import lead_turn
+
+        call = ModelProfiles(settings).dialogue_call()
+        if call is None:
+            raise HTTPException(status_code=409, detail="Lead model is not configured. Use /model. No task was created.")
+        if body.model:
+            call = dict(call)
+            call["model"] = body.model.strip()
+        return lead_turn(store, call, _consult_messages(body.messages))
+
     @app.get("/api/v1/findings", dependencies=[Depends(authorized)])
     def list_findings():
         return [_dump(item) for item in store.list_findings()]

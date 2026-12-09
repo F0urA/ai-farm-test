@@ -181,27 +181,9 @@ class Shell:
             if item.get("role") in {"user", "assistant"}
         ]
         messages = messages[-8:]
-        parts: list[str] = []
-        meta: dict = {}
         try:
-            for event in self.client.consult_events(messages, self.dialog_model or None):
-                if event.get("error"):
-                    self.warn(str(event["error"]))
-                    return
-                if event.get("delta"):
-                    piece = plain(event["delta"], secrets=self.secrets)
-                    parts.append(piece)
-                    self.console.print(piece, end="")
-                    continue
-                if event.get("done"):
-                    meta = event
-                    if not parts and event.get("text"):
-                        parts.append(plain(event["text"], secrets=self.secrets))
-                        self.console.print(Markdown(parts[-1]))
-                    else:
-                        self.console.print()
+            result = self.client.lead(messages, self.dialog_model or None)
         except KeyboardInterrupt:
-            self.console.print()
             self.note(
                 "Wait cancelled. The provider call may continue until its timeout. "
                 "The worker was not stopped and the kill switch was not turned on."
@@ -210,15 +192,24 @@ class Shell:
         except ApiError as exc:
             self.warn(exc.detail if exc.status else f"{exc.detail}. The CLI is still open.")
             return
-        rendered = "".join(parts)
-        cost = meta.get("cost_micro")
-        streamed = meta.get("streamed")
+        say = plain(result.get("say") or "", secrets=self.secrets)
+        if say:
+            self.console.print(Markdown(say))
+        for row in result.get("assignments") or []:
+            if row.get("ok"):
+                self.note(
+                    f"Assigned {row.get('task_type')} on {row.get('service')} "
+                    f"to {row.get('agent') or 'the queue'} task {row.get('task_id')}"
+                )
+            else:
+                self.warn(f"Not assigned: {row.get('error')}")
+        cost = result.get("cost_micro")
         self.note(
-            f"model={meta.get('model')} tokens={meta.get('prompt_tokens')}+{meta.get('completion_tokens')} "
-            f"cost={cost if cost is not None else 'unknown'} streamed={bool(streamed)}"
+            f"lead model={result.get('model')} tokens={result.get('prompt_tokens')}+{result.get('completion_tokens')} "
+            f"cost={cost if cost is not None else 'unknown'} streamed=false"
         )
-        if rendered:
-            remember(self.session, role="assistant", text=rendered, secrets=self.secrets)
+        if say:
+            remember(self.session, role="assistant", text=say, secrets=self.secrets)
 
 
 def run_repl(shell: Shell) -> None:

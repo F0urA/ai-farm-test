@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — 2026-12-09
+
+The lead model assigns work to the executors.
+
+- Plain text in `aifarm` goes to `POST /api/v1/lead`.
+- The model may create only `research_service`, `prepare_patch`, or `validate_patch`, only on a registered service, and only for an enabled agent that accepts that type.
+- An unknown type, a disabled agent, or the kill switch creates no task.
+- This reply is not streamed: the server checks the assignments before it answers.
+
 ## 0.4.0 — 2026-12-09
 
 Dialogue-model setup without editing code.

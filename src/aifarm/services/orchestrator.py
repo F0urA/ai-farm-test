@@ -15,7 +15,7 @@ class Orchestrator:
     def __init__(self, store: FarmStore) -> None:
         self.store = store
 
-    def submit(self, fields: dict) -> Task:
+    def submit(self, fields: dict, *, actor: str = "operator") -> Task:
         if self.store.kill_switch():
             raise PolicyDenied("kill switch is on")
         service_id = fields.get("service_id")
@@ -39,7 +39,7 @@ class Orchestrator:
         if "token_limit" not in task.input and fields.get("token_limit"):
             task.input["token_limit"] = int(fields["token_limit"])
         saved = self.store.create_task(task, depends_on=_uuid_list(fields.get("depends_on")))
-        self.store.audit("operator", "task.create", "task", str(saved.id), {"type": saved.task_type})
+        self.store.audit(actor, "task.create", "task", str(saved.id), {"type": saved.task_type})
         return saved
 
     def cancel(self, task_id: UUID) -> Task:
@@ -52,7 +52,7 @@ class Orchestrator:
         self.store.audit("operator", "task.cancel", "task", str(task_id), {})
         return self._task(task_id)
 
-    def reassign(self, task_id: UUID, agent_id: UUID) -> Task:
+    def reassign(self, task_id: UUID, agent_id: UUID, *, actor: str = "operator") -> Task:
         task = self._task(task_id)
         if task.status not in {TaskStatus.PENDING, TaskStatus.PAUSED, TaskStatus.INTERRUPTED, TaskStatus.FAILED}:
             raise Conflict("stop the task before reassigning it")
@@ -64,7 +64,7 @@ class Orchestrator:
         if agent.desired_state.value == "DISABLED":
             raise Conflict("agent is disabled")
         saved = self.store.set_task_status(task_id, TaskStatus.PENDING, assigned_agent_id=agent_id)
-        self.store.audit("operator", "task.reassign", "task", str(task_id), {"agent_id": str(agent_id)})
+        self.store.audit(actor, "task.reassign", "task", str(task_id), {"agent_id": str(agent_id)})
         return saved
 
     def on_success(self, task: Task, output: dict) -> Task | None:
