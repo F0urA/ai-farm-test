@@ -159,6 +159,13 @@ class Shell:
 
         return ask(f"{label}: ", default=default).strip()
 
+    def ask_secret(self, label: str) -> str:
+        if self.answers:
+            return self.answers.pop(0)
+        from prompt_toolkit import prompt as ask
+
+        return ask(f"{label}: ", is_password=True).strip()
+
     def save_dialog_model(self) -> None:
         settings = load_settings()
         settings.dialog_model = self.dialog_model
@@ -173,17 +180,45 @@ class Shell:
             for item in self.session.get("messages") or []
             if item.get("role") in {"user", "assistant"}
         ]
+        messages = messages[-8:]
+        parts: list[str] = []
+        meta: dict = {}
         try:
-            result = self.client.consult(messages, self.dialog_model or None)
+            for event in self.client.consult_events(messages, self.dialog_model or None):
+                if event.get("error"):
+                    self.warn(str(event["error"]))
+                    return
+                if event.get("delta"):
+                    piece = plain(event["delta"], secrets=self.secrets)
+                    parts.append(piece)
+                    self.console.print(piece, end="")
+                    continue
+                if event.get("done"):
+                    meta = event
+                    if not parts and event.get("text"):
+                        parts.append(plain(event["text"], secrets=self.secrets))
+                        self.console.print(Markdown(parts[-1]))
+                    else:
+                        self.console.print()
+        except KeyboardInterrupt:
+            self.console.print()
+            self.note(
+                "Wait cancelled. The provider call may continue until its timeout. "
+                "The worker was not stopped and the kill switch was not turned on."
+            )
+            return
         except ApiError as exc:
             self.warn(exc.detail if exc.status else f"{exc.detail}. The CLI is still open.")
             return
-        self.note("Complete reply from the server. Streaming is not supported, so this is not delayed on purpose.")
-        rendered = plain(result.get("text") or "", secrets=self.secrets)
-        self.console.print(Markdown(rendered))
-        cost = result.get("cost_micro")
-        self.note(f"model={result.get('model')} tokens={result.get('prompt_tokens')}+{result.get('completion_tokens')} cost={cost if cost is not None else 'unknown'}")
-        remember(self.session, role="assistant", text=rendered, secrets=self.secrets)
+        rendered = "".join(parts)
+        cost = meta.get("cost_micro")
+        streamed = meta.get("streamed")
+        self.note(
+            f"model={meta.get('model')} tokens={meta.get('prompt_tokens')}+{meta.get('completion_tokens')} "
+            f"cost={cost if cost is not None else 'unknown'} streamed={bool(streamed)}"
+        )
+        if rendered:
+            remember(self.session, role="assistant", text=rendered, secrets=self.secrets)
 
 
 def run_repl(shell: Shell) -> None:

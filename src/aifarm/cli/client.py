@@ -136,6 +136,77 @@ class FarmClient:
         body = self.request("POST", "/api/v1/control/resume")
         return body if isinstance(body, dict) else {}
 
-    def consult(self, messages: list[dict], model: str | None) -> dict:
-        body = self.request("POST", "/api/v1/consult", {"messages": messages, "model": model})
+    def models(self) -> dict:
+        body = self.request("GET", "/api/v1/models")
         return body if isinstance(body, dict) else {}
+
+    def save_dialogue(self, payload: dict) -> dict:
+        body = self.request("PUT", "/api/v1/models/dialogue", payload)
+        return body if isinstance(body, dict) else {}
+
+    def check_model(self, payload: dict) -> dict:
+        body = self.request("POST", "/api/v1/models/check", payload)
+        return body if isinstance(body, dict) else {}
+
+    def consult(self, messages: list[dict], model: str | None) -> dict:
+        body = self.request("POST", "/api/v1/consult", {"messages": messages, "model": model, "stream": False})
+        return body if isinstance(body, dict) else {}
+
+    def consult_events(self, messages: list[dict], model: str | None):
+        """Yield SSE objects. A non-stream JSON body becomes one done event."""
+
+        import json
+
+        payload = {"messages": messages, "model": model, "stream": True}
+        headers = {"Authorization": f"Bearer {self.token}"}
+        if not self._owned:
+            response = self._http.request("POST", "/api/v1/consult", json=payload, headers=headers)
+            if response.status_code >= 400:
+                detail = _detail(response)
+                raise ApiError(response.status_code, detail)
+            ctype = response.headers.get("content-type", "")
+            text = response.text
+            if "text/event-stream" not in ctype:
+                data = json.loads(text)
+                yield {"done": True, **data}
+                return
+            for event in _parse_sse(text):
+                yield event
+            return
+        try:
+            with self._http.stream("POST", "/api/v1/consult", json=payload, headers=headers) as response:
+                if response.status_code >= 400:
+                    response.read()
+                    raise ApiError(response.status_code, _detail(response))
+                ctype = response.headers.get("content-type", "")
+                if "text/event-stream" not in ctype:
+                    raw = response.read()
+                    data = json.loads(raw.decode())
+                    yield {"done": True, **data}
+                    return
+                for line in response.iter_lines():
+                    if isinstance(line, bytes):
+                        line = line.decode()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    yield json.loads(line.split(":", 1)[1].strip())
+        except httpx.HTTPError as exc:
+            raise ApiError(0, f"backend unreachable ({exc.__class__.__name__})") from None
+
+
+def _detail(response) -> str:
+    try:
+        body = response.json()
+        if isinstance(body, dict) and "detail" in body:
+            return str(body["detail"])
+    except Exception:
+        pass
+    return getattr(response, "text", "") or "request failed"
+
+
+def _parse_sse(text: str):
+    import json
+
+    for line in text.splitlines():
+        if line.startswith("data:"):
+            yield json.loads(line.split(":", 1)[1].strip())

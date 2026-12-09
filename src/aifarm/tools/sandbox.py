@@ -192,9 +192,9 @@ def run_unittest(workspace: Path) -> tuple[int, str]:
 
     root = str(workspace.resolve())
     argv = fixed_test_argv(sys.executable)
-    prefix = "sandbox=process"
+    env = scrubbed_env(workspace)
     if shutil.which("bwrap"):
-        argv = [
+        wrapped = [
             "bwrap",
             "--unshare-net",
             "--unshare-pid",
@@ -215,7 +215,19 @@ def run_unittest(workspace: Path) -> tuple[int, str]:
             root,
             *argv,
         ]
-        prefix = "sandbox=bubblewrap"
+        completed = subprocess.run(
+            wrapped,
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+            env=env,
+        )
+        launched = "bwrap:" not in (completed.stderr or "") or "Ran " in (completed.stdout or "")
+        if launched:
+            report = "sandbox=bubblewrap\n" + (completed.stdout + "\n" + completed.stderr)[-8000:]
+            return completed.returncode, report
     completed = subprocess.run(
         argv,
         cwd=workspace,
@@ -223,7 +235,10 @@ def run_unittest(workspace: Path) -> tuple[int, str]:
         text=True,
         timeout=60,
         check=False,
-        env=scrubbed_env(workspace),
+        env=env,
     )
-    report = prefix + "\n" + (completed.stdout + "\n" + completed.stderr)[-8000:]
+    note = "sandbox=process"
+    if shutil.which("bwrap"):
+        note += "\nbubblewrap is installed but could not create a namespace in this environment"
+    report = note + "\n" + (completed.stdout + "\n" + completed.stderr)[-8000:]
     return completed.returncode, report

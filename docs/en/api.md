@@ -20,7 +20,10 @@ Prefix `/api/v1`. Except for `/health`, send `Authorization: Bearer <FARM_API_TO
 | GET | `/api/v1/profiles/{name}/preview` | Commands the profile would run. Changes nothing. |
 | POST | `/api/v1/profiles/{name}/apply` | Apply through the lifecycle. A second call is idempotent. |
 | GET | `/api/v1/usage` | Tokens and cost by farm, agent, model, and task. `cost_micro` is null when a price is unknown. |
-| POST | `/api/v1/consult` | Explain a farm snapshot. It cannot change agents or tasks. 409 when no model is configured. One complete reply, no stream. |
+| GET | `/api/v1/models` | Provider catalog and the dialogue settings, without the key. |
+| PUT | `/api/v1/models/dialogue` | Save the dialogue model. `api_key` is write-only. |
+| POST | `/api/v1/models/check` | One short live "pong" call. |
+| POST | `/api/v1/consult` | Explain a farm snapshot. It cannot change agents or tasks. 409 when no model is configured. `stream: true` returns SSE. |
 | GET | `/api/v1/findings` | Findings. |
 | GET | `/api/v1/patches` | Patches and the validation verdict. |
 | GET | `/api/v1/approvals` | Pending and decided. |

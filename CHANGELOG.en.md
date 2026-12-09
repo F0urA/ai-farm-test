@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 — 2026-12-09
+
+Dialogue-model setup without editing code.
+
+- Provider catalog through LiteLLM: OpenAI, Anthropic, Gemini, xAI, DeepSeek, Z.ai, OpenRouter, Ollama, and a custom OpenAI-compatible URL. A chat subscription is not a key.
+- `/model` saves the dialogue model. The key is not returned by the API and is not written to history. Agent models stay as they are.
+- `/consult` sends the last 8 turns and a farm snapshot. It is told not to invent missing facts. On request it returns SSE with no artificial delay.
+- Dialogue spend is separate from tasks (`source=dialogue`). An unknown price is not shown as zero.
+- `/session clear` deletes local messages after confirmation.
+- If `bubblewrap` cannot create a namespace, patch validation runs as a process with farm secrets removed and says so in the report.
+- No live provider was called: there is no key. Full pytest: 53 passed, 1 skipped.
+
 ## 0.3.0 — 2026-12-09
 
 A terminal client instead of a web UI.

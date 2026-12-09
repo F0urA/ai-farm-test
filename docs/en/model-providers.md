@@ -21,6 +21,14 @@ The limit is checked before the call: remaining tokens for the agent, the task, 
 
 LiteLLM warning: `DeprecationWarning: There is no current event loop` in `_service_logger.py`. It did not change the test result.
 
-## Not wired
+## Dialogue since 0.4.0
 
-No separate adapters for Anthropic, Gemini, xAI, DeepSeek, Qwen, Ollama, or OpenRouter beyond an OpenAI-compatible URL, or beyond whatever LiteLLM would do with a different model prefix. The LiteLLM proxy is not deployed. Names such as `anthropic/...` are not configured in this version: there is one base URL.
+`/model` stores the dialogue provider on the server. The key is written to `model-secrets.json` with mode `0600` and is not returned by the API. That command does not change agent models. Those still change through `PATCH` or `/model agent`.
+
+The catalog, via LiteLLM and without a separate proxy: OpenAI, Anthropic, Gemini, xAI, DeepSeek, Z.ai, OpenRouter, Ollama, and a custom OpenAI-compatible URL. Anthropic uses the native `anthropic/` prefix. The others use `openai/<model>` and the vendor's documented `api_base`.
+
+The check is one short "pong" call. It was not run: there is no key. `test_live_provider_when_configured` is still skipped.
+
+`/consult` returns an SSE stream when the client sends `stream: true`. There is no artificial delay. Cancelling the wait in the CLI does not turn on the kill switch and does not guarantee that the HTTP request already sent is aborted.
+
+Dialogue spend is stored in `budget_ledger` with `source=dialogue`, separate from tasks. An unknown price stays `null`.
