@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1 — 2026-12-13
+
+A panel on the same port as the API.
+
+- `GET /` serves sign-in and the LLM connection section. The username is fixed: `operator`. The password is `FARM_API_TOKEN`.
+- The screen stores an API key or a Grok device-code sign-in. The secret is not returned. ChatGPT, OpenRouter, and Poe still sign in through `aifarm`, because the callback is `127.0.0.1` only.
+- `POST /api/v1/connections/{id}/use` makes a saved connection the dialogue model. Agent cards stay unchanged.
+
 ## 0.6.0 — 2026-12-13
 
 Connecting APIs and existing subscriptions.

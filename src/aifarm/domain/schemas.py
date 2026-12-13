@@ -110,6 +110,16 @@ class Patch(BaseModel):
     updated_at: datetime | None = None
 
 
+class Skill(BaseModel):
+    id: UUID
+    name: str
+    description: str = ""
+    body: str = ""
+    agent_ids: list[UUID] = Field(default_factory=list)
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
 class Approval(BaseModel):
     id: UUID
     task_id: UUID

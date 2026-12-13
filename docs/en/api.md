@@ -1,10 +1,14 @@
 # HTTP API
 
-Prefix `/api/v1`. Except for `/health`, send `Authorization: Bearer <FARM_API_TOKEN>`.
+Prefix `/api/v1`. Except for `/health` and `POST /api/v1/session`, send `Authorization: Bearer <FARM_API_TOKEN>`.
+
+The panel is `GET /`. The username is fixed: `operator`. The password is that same token. After sign-in the panel keeps it in the tab.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| GET | `/` | Panel: sign-in and LLM connections. |
 | GET | `/health` | `{"status":"ok","version":"..."}`, no token. Database failure returns 503. |
+| POST | `/api/v1/session` | Panel sign-in. `{"username":"operator","password":"<token>"}`. The password is not written to the audit. |
 | GET | `/metrics` | Prometheus. |
 | GET, POST | `/api/v1/agents` | List and create. A new agent is `DISABLED`. |
 | GET, PATCH, DELETE | `/api/v1/agents/{id}` | Read, change model and limits, soft-delete. |
@@ -24,6 +28,7 @@ Prefix `/api/v1`. Except for `/health`, send `Authorization: Bearer <FARM_API_TO
 | GET | `/api/v1/connections` | Catalog and saved connections, without secrets. |
 | POST | `/api/v1/connections` | Save a key or a completed sign-in. `api_key` is write-only. |
 | DELETE | `/api/v1/connections/{id}` | Remove a connection and its secret. |
+| POST | `/api/v1/connections/{id}/use` | Make a saved connection the dialogue model. The secret is not returned. |
 | POST | `/api/v1/connections/sign-in` | Start, poll, exchange, and finish sign-in. The token is not in the response. |
 | GET | `/api/v1/connections/{id}/models` | List models with the saved secret. |
 | PUT | `/api/v1/models/dialogue` | Save the dialogue model. `api_key` is write-only. |

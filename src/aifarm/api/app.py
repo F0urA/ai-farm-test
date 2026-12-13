@@ -3,23 +3,36 @@
 from __future__ import annotations
 
 import secrets
+from pathlib import Path
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, generate_latest
 from pydantic import BaseModel, Field
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import FileResponse, Response, StreamingResponse
 
 from aifarm.config import Settings
 from aifarm.domain.enums import Command
 from aifarm.domain.errors import Conflict, FarmError, IllegalTransition, NotFound, PolicyDenied
 from aifarm.services.manager import CONFIG_FIELDS, AgentManager
 from aifarm.services.orchestrator import Orchestrator
+from aifarm.services.panel_records import PanelRecords
+from aifarm.services.skills import SkillManager
 from aifarm.storage.store import FarmStore
+from aifarm.tools.sandbox import TOOL_CATALOG
 
 REQUESTS = Counter("aifarm_http_requests_total", "HTTP requests", ["method", "path", "status"])
 AGENTS = Gauge("aifarm_agents", "Agents by actual state", ["actual_state"])
 TASKS = Gauge("aifarm_tasks", "Tasks by status", ["status"])
+# One operator, the same shape as a fixed username on the sign-in form. The password is the API token.
+PANEL_USERNAME = "operator"
+_PANEL_DIR = Path(__file__).resolve().parent.parent / "web"
+_PANEL_FILES = {
+    "app.css": "text/css; charset=utf-8",
+    "app.js": "text/javascript; charset=utf-8",
+    "system.js": "text/javascript; charset=utf-8",
+}
+_SYSTEM_PAGES = {"llm", "agents", "skills", "tools", "mcp"}
 
 
 class AgentCreate(BaseModel):
@@ -70,6 +83,33 @@ class CommandBody(BaseModel):
 
 class CloneBody(BaseModel):
     name: str
+
+
+class SkillWrite(BaseModel):
+    name: str
+    description: str = ""
+    body: str = ""
+
+
+class SkillPatch(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    body: str | None = None
+
+
+class SkillBind(BaseModel):
+    agent_ids: list[UUID] = Field(default_factory=list)
+
+
+class PanelRecordWrite(BaseModel):
+    kind: str
+    name: str
+    body: dict = Field(default_factory=dict)
+
+
+class PanelRecordPatch(BaseModel):
+    name: str | None = None
+    body: dict | None = None
 
 
 class TaskCreate(BaseModel):
@@ -142,6 +182,11 @@ class SignInBody(BaseModel):
     use_for_dialogue: bool = False
 
 
+class SessionBody(BaseModel):
+    username: str
+    password: str
+
+
 class ServiceCreate(BaseModel):
     name: str
     description: str = ""
@@ -195,6 +240,43 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
             return Response(content=f'{{"status":"db_error","detail":"{exc.__class__.__name__}"}}', status_code=503, media_type="application/json")
         return {"status": "ok", "version": __version__}
 
+    @app.post("/api/v1/session")
+    def open_session(body: SessionBody):
+        """Panel sign-in. The username is fixed. The password is the API token, and it is not written to the audit."""
+
+        username_ok = _matches(body.username.strip(), PANEL_USERNAME)
+        password_ok = _matches(body.password, settings.api_token)
+        if not username_ok or not password_ok:
+            raise HTTPException(status_code=401, detail="Incorrect username or password")
+        store.audit("operator", "session.open", "session", PANEL_USERNAME, {})
+        return {"username": PANEL_USERNAME, "token": settings.api_token}
+
+    @app.get("/system/{section}")
+    @app.get("/system/{section}/")
+    def system_page(section: str):
+        if section not in _SYSTEM_PAGES:
+            raise HTTPException(status_code=404, detail="Unknown system page.")
+        return FileResponse(
+            _PANEL_DIR / "index.html",
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/")
+    def panel_index():
+        return FileResponse(
+            _PANEL_DIR / "index.html",
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/panel/{name}")
+    def panel_asset(name: str):
+        media = _PANEL_FILES.get(name)
+        if media is None:
+            raise HTTPException(status_code=404, detail="Unknown panel file.")
+        return FileResponse(_PANEL_DIR / name, media_type=media, headers={"Cache-Control": "no-cache"})
+
     @app.get("/metrics")
     def metrics(_: None = Depends(authorized)):
         _refresh_gauges(store)
@@ -233,6 +315,59 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
     @app.delete("/api/v1/agents/{agent_id}", dependencies=[Depends(authorized)])
     def delete_agent(agent_id: UUID):
         return _dump(AgentManager(store).delete(agent_id))
+
+    @app.get("/api/v1/tools", dependencies=[Depends(authorized)])
+    def list_tools():
+        return list(TOOL_CATALOG)
+
+    @app.get("/api/v1/system/records", dependencies=[Depends(authorized)])
+    def list_panel_records(kind: str):
+        return PanelRecords(store).list(kind)
+
+    @app.post("/api/v1/system/records", dependencies=[Depends(authorized)])
+    def create_panel_record(body: PanelRecordWrite):
+        return PanelRecords(store).create(body.kind, body.name, body.body)
+
+    @app.patch("/api/v1/system/records/{record_id}", dependencies=[Depends(authorized)])
+    def patch_panel_record(record_id: UUID, body: PanelRecordPatch):
+        return PanelRecords(store).update(record_id, body.name, body.body)
+
+    @app.delete("/api/v1/system/records/{record_id}", dependencies=[Depends(authorized)])
+    def delete_panel_record(record_id: UUID):
+        PanelRecords(store).delete(record_id)
+        return {"deleted": str(record_id)}
+
+    @app.post("/api/v1/system/mcp/{record_id}/refresh", dependencies=[Depends(authorized)])
+    def refresh_mcp(record_id: UUID):
+        current = store.get_panel_record(record_id)
+        if current is None or current["kind"] != "mcp_server":
+            raise NotFound(str(record_id))
+        return {
+            "tools": [],
+            "detail": "Обнаружение инструментов MCP не подключено. Сохранены только имя, транспорт и доступ агентов.",
+        }
+
+    @app.get("/api/v1/skills", dependencies=[Depends(authorized)])
+    def list_skills():
+        return [_dump(skill) for skill in store.list_skills()]
+
+    @app.post("/api/v1/skills", dependencies=[Depends(authorized)])
+    def create_skill(body: SkillWrite):
+        return _dump(SkillManager(store).create(body.model_dump()))
+
+    @app.patch("/api/v1/skills/{skill_id}", dependencies=[Depends(authorized)])
+    def patch_skill(skill_id: UUID, body: SkillPatch):
+        fields = body.model_dump(exclude_unset=True)
+        return _dump(SkillManager(store).update(skill_id, fields))
+
+    @app.put("/api/v1/skills/{skill_id}/agents", dependencies=[Depends(authorized)])
+    def bind_skill(skill_id: UUID, body: SkillBind):
+        return _dump(SkillManager(store).bind(skill_id, body.agent_ids))
+
+    @app.delete("/api/v1/skills/{skill_id}", dependencies=[Depends(authorized)])
+    def delete_skill(skill_id: UUID):
+        SkillManager(store).delete(skill_id)
+        return {"deleted": str(skill_id)}
 
     @app.get("/api/v1/tasks", dependencies=[Depends(authorized)])
     def list_tasks():
@@ -353,6 +488,17 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
             raise HTTPException(status_code=exc.status, detail=exc.detail) from None
         store.audit("operator", "connections.remove", "connection", connection_id, {})
         return removed
+
+    @app.post("/api/v1/connections/{connection_id}/use", dependencies=[Depends(authorized)])
+    def use_connection(connection_id: str):
+        from aifarm.models.connections import ConnectError, ConnectionBook
+
+        try:
+            chosen = ConnectionBook(settings).use(connection_id)
+        except ConnectError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail) from None
+        store.audit("operator", "connections.use", "connection", connection_id, {"model": chosen.get("model")})
+        return chosen
 
     @app.post("/api/v1/connections/sign-in", dependencies=[Depends(authorized)])
     def connection_sign_in(body: SignInBody):
@@ -578,6 +724,15 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
         return {"kill_switch": False}
 
     return app
+
+
+def _matches(given: str, expected: str) -> bool:
+    given_b = given.encode()
+    expected_b = expected.encode()
+    if len(given_b) != len(expected_b):
+        secrets.compare_digest(expected_b, expected_b)
+        return False
+    return secrets.compare_digest(given_b, expected_b)
 
 
 def _dump(model) -> dict:

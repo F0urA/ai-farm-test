@@ -193,3 +193,33 @@ ON CONFLICT (key) DO NOTHING;
 ALTER TABLE budget_ledger ADD COLUMN IF NOT EXISTS cost_known BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE budget_ledger ALTER COLUMN cost_micro DROP NOT NULL;
 ALTER TABLE budget_ledger ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'task';
+
+CREATE TABLE IF NOT EXISTS skills (
+    id UUID PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS agent_skills (
+    agent_id UUID NOT NULL REFERENCES agents(id),
+    skill_id UUID NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+    PRIMARY KEY (agent_id, skill_id)
+);
+
+CREATE INDEX IF NOT EXISTS agent_skills_skill_idx ON agent_skills (skill_id);
+
+CREATE TABLE IF NOT EXISTS panel_records (
+    id UUID PRIMARY KEY,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    body JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT panel_records_kind_chk CHECK (kind IN ('llm_profile', 'llm_setting', 'mcp_server', 'custom_tool'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS panel_records_setting_uq ON panel_records (kind, name)
+    WHERE kind = 'llm_setting';

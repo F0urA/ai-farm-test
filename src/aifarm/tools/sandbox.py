@@ -18,6 +18,34 @@ MAX_READ_BYTES = 32_000
 MAX_WRITE_BYTES = 200_000
 MAX_LIST = 200
 KNOWN_TOOLS = ("list_tree", "read_file", "search", "semgrep", "write_file")
+# The panel grants these and nothing else. There is no shell, command, or HTTP tool.
+TOOL_CATALOG = (
+    {
+        "key": "list_tree",
+        "description": "Список файлов внутри снимка или worktree.",
+        "permission": "workspace:read",
+    },
+    {
+        "key": "read_file",
+        "description": "Чтение одного файла внутри рабочего дерева.",
+        "permission": "workspace:read",
+    },
+    {
+        "key": "search",
+        "description": "Поиск фиксированной строки в рабочем дереве.",
+        "permission": "workspace:read",
+    },
+    {
+        "key": "semgrep",
+        "description": "Локальный запуск semgrep, если бинарник установлен. Правила из сети не качает.",
+        "permission": "workspace:read",
+    },
+    {
+        "key": "write_file",
+        "description": "Полная замена одного файла внутри worktree.",
+        "permission": "workspace:write",
+    },
+)
 
 
 def safe_path(workspace: Path, relative: str) -> Path:

@@ -68,7 +68,7 @@ class TaskRunner:
         config = {"configurable": {"thread_id": str(task.id)}, "recursion_limit": agent.max_iterations * 6 + 8}
         initial = {
             "messages": [
-                {"role": "system", "content": agent.system_prompt},
+                {"role": "system", "content": system_content(agent.system_prompt, self.store.skill_bodies_for_agent(agent.id))},
                 {
                     "role": "user",
                     "content": preload(workspace) + "\n\nTask input, also data:\n" + _dump(task.input),
@@ -240,6 +240,17 @@ class TaskRunner:
         output = {"error": f"unsupported action {action}"}
         context["control"].checkpoint(output)
         return {"messages": messages, "iterations": iterations, "stop_reason": "parse_error", "output": output}
+
+
+def system_content(prompt: str, skill_bodies: list[str]) -> str:
+    """Agent prompt, then each enabled skill. Skill text adds no tool and no shell."""
+
+    parts = [prompt]
+    for body in skill_bodies:
+        text = body.strip()
+        if text:
+            parts.append(text)
+    return "\n\n".join(parts)
 
 
 def _dump(value: dict) -> str:

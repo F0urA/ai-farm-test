@@ -107,6 +107,25 @@ class ConnectionBook:
             ModelProfiles(self.settings).clear_dialogue()
         return {"removed": True}
 
+    def use(self, connection_id: str) -> dict:
+        with _LOCK:
+            row = self._row(connection_id)
+            secret = self._secrets().get(connection_id) if row else None
+            if row is None or not isinstance(secret, dict):
+                raise ConnectError(404, "Unknown connection.")
+            public = self._public()
+            public["selected"] = connection_id
+            self._write_public(public)
+            spec = PROVIDERS.get(str(row.get("provider") or ""))
+            model = str(row.get("model") or "")
+            base_url = str(row.get("base_url") or "")
+            fallback = str(row.get("fallback_model") or "")
+            secret = dict(secret)
+        if spec is None:
+            raise ConnectError(422, "Unknown provider.")
+        self._select_dialogue(connection_id, spec, model, base_url, fallback, secret)
+        return self._one(connection_id)
+
     def replace_oauth(self, connection_id: str, bundle: dict) -> None:
         with _LOCK:
             secrets = self._secrets()

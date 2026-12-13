@@ -10,7 +10,7 @@
 6. Correlation and defensive rules only after an operator approval.
 7. RBAC instead of one token.
 8. An event stream over WebSocket or SSE.
-9. A UI after the API stops changing every week.
+9. The rest of the UI after the API stops changing every week. Sign-in and LLM connections are already served at `GET /`.
 10. Review-quality evaluation on Cybench or NYU CTF Bench, as a separate loop, not a core dependency.
 
 Not planned without a separate decision: Kubernetes, a second agent framework, a vector database, the LiteLLM proxy, embedding PentestGPT or Buttercup.

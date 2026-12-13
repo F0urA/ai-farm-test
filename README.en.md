@@ -1,6 +1,6 @@
 # AI Farm
 
-Control plane for several AI agents that review the operator's own lab services. Version 0.4.0.
+Control plane for several AI agents that review the operator's own lab services. Version 0.6.1.
 
 The farm is not an attack tool. It reads a service tree, prepares a change in a separate git worktree, and runs that service's own tests. It does not rewrite the service directory.
 
@@ -18,10 +18,11 @@ The farm is not an attack tool. It reads a service tree, prepares a change in a 
 - A global kill switch. The API keeps answering.
 - Tests against PostgreSQL 16.
 - A terminal client, `aifarm`: a REPL, slash commands, and a connection to the API. It does not open the database and it does not stop the worker. See [docs/en/cli.md](docs/en/cli.md).
+- A panel on the same port: sign-in, LLM connections, agent cards, text skills, and grants for the five workspace tools.
 
 ## Not included
 
-No web UI, Redis, Kubernetes, vector search, Tulip, Suricata, Zeek, WAF, external CLIs (Codex, Claude Code, and others), RBAC, or a second worker process. Semgrep is not installed in the image: without the binary it reports that it did not scan. A chat subscription is not an API key.
+No Redis, Kubernetes, vector search, Tulip, Suricata, Zeek, WAF, external CLIs (Codex, Claude Code, and others), RBAC, or a second worker process. The panel has no tasks or event feed. It does have agents, skills, and the workspace tools. Semgrep is not installed in the image: without the binary it reports that it did not scan. A chat subscription is not an API key.
 
 Stopping the farm does not stop defended services. They are not in `docker-compose.yml`.
 
@@ -34,6 +35,8 @@ cp .env.example .env
 # set FARM_API_TOKEN and, when you have them, LLM_BASE_URL, LLM_API_KEY, LLM_MODEL
 docker compose up --build
 ```
+
+Panel: `http://<host>:8080/`. Username `operator`, password `FARM_API_TOKEN`.
 
 API: `http://<host>:8080`. Header: `Authorization: Bearer <FARM_API_TOKEN>`.
 

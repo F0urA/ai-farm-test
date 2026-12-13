@@ -108,6 +108,8 @@ class AgentManager:
                 bump = True
             if key == "autonomy" and value is not None:
                 value = Autonomy(value)
+            if key == "fallback_model" and value == "":
+                value = None
             if key == "tools" and value is not None:
                 bad = [name for name in value if name not in KNOWN_TOOLS]
                 if bad:

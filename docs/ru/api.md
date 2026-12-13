@@ -1,10 +1,14 @@
 # HTTP API
 
-Префикс `/api/v1`. Кроме `/health`, нужен `Authorization: Bearer <FARM_API_TOKEN>`.
+Префикс `/api/v1`. Кроме `/health` и `POST /api/v1/session`, нужен `Authorization: Bearer <FARM_API_TOKEN>`.
+
+Панель открывается на `GET /`. Имя на форме фиксировано: `operator`. Пароль — тот же токен. После входа панель хранит его в памяти вкладки.
 
 | Метод | Путь | Назначение |
 | --- | --- | --- |
+| GET | `/` | Панель: вход и подключение LLM. |
 | GET | `/health` | `{"status":"ok","version":"..."}`, без токена. При ошибке БД — 503. |
+| POST | `/api/v1/session` | Вход панели. `{"username":"operator","password":"<токен>"}`. В аудит пароль не пишется. |
 | GET | `/metrics` | Prometheus. |
 | GET, POST | `/api/v1/agents` | Список и создание. Новый агент `DISABLED`. |
 | GET, PATCH, DELETE | `/api/v1/agents/{id}` | Карточка, смена модели и лимитов, мягкое удаление. |
@@ -24,6 +28,7 @@
 | GET | `/api/v1/connections` | Каталог и сохранённые подключения без секретов. |
 | POST | `/api/v1/connections` | Сохранить ключ или уже полученный вход. `api_key` только на запись. |
 | DELETE | `/api/v1/connections/{id}` | Удалить подключение и его секрет. |
+| POST | `/api/v1/connections/{id}/use` | Сделать сохранённое подключение моделью диалога. Секрет не возвращается. |
 | POST | `/api/v1/connections/sign-in` | Старт, опрос, обмен кода и завершение входа. Токен в ответ не входит. |
 | GET | `/api/v1/connections/{id}/models` | Список моделей сохранённым секретом. |
 | PUT | `/api/v1/models/dialogue` | Сохранить модель диалога. Поле `api_key` только на запись. |

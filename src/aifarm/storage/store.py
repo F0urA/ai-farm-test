@@ -8,13 +8,15 @@ from pathlib import Path
 from typing import Iterator
 from uuid import UUID, uuid4
 
+from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from aifarm.domain.enums import ActualState, DesiredState, TaskStatus
+from aifarm.domain.errors import Conflict, NotFound
 from aifarm.domain.lifecycle import reconcile_start
-from aifarm.domain.schemas import Agent, Approval, Finding, Patch, Service, Task, Usage
+from aifarm.domain.schemas import Agent, Approval, Finding, Patch, Service, Skill, Task, Usage
 
 SCHEMA_SQL = (Path(__file__).with_name("schema.sql")).read_text(encoding="utf-8")
 # api and worker both migrate and seed at startup. One session lock covers both.
@@ -101,7 +103,7 @@ class FarmStore:
                 """
                 TRUNCATE budget_ledger, audit_events, approvals, artifacts, patches,
                          findings, task_dependencies, tasks, agent_config_versions,
-                         agents, services, farm_profiles, control_flags
+                         agent_skills, agents, skills, panel_records, services, farm_profiles, control_flags
                 RESTART IDENTITY CASCADE
                 """
             )
@@ -920,6 +922,163 @@ class FarmStore:
             rows = conn.execute("SELECT name, body FROM farm_profiles ORDER BY name").fetchall()
         return [{"name": row["name"], "body": _loads(row["body"], {})} for row in rows]
 
+    def list_skills(self) -> list[Skill]:
+        with self.tx() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.*,
+                       COALESCE(array_agg(a.agent_id) FILTER (WHERE a.agent_id IS NOT NULL), ARRAY[]::uuid[]) AS agent_ids
+                FROM skills s
+                LEFT JOIN agent_skills a ON a.skill_id = s.id
+                GROUP BY s.id
+                ORDER BY s.name
+                """
+            ).fetchall()
+        return [_skill(row) for row in rows]
+
+    def get_skill(self, skill_id: UUID) -> Skill | None:
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                SELECT s.*,
+                       COALESCE(array_agg(a.agent_id) FILTER (WHERE a.agent_id IS NOT NULL), ARRAY[]::uuid[]) AS agent_ids
+                FROM skills s
+                LEFT JOIN agent_skills a ON a.skill_id = s.id
+                WHERE s.id = %s
+                GROUP BY s.id
+                """,
+                (skill_id,),
+            ).fetchone()
+        return _skill(row) if row else None
+
+    def insert_skill(self, skill: Skill) -> Skill:
+        try:
+            with self.tx() as conn:
+                row = conn.execute(
+                    """
+                    INSERT INTO skills (id, name, description, body)
+                    VALUES (%s, %s, %s, %s)
+                    RETURNING *
+                    """,
+                    (skill.id, skill.name, skill.description, skill.body),
+                ).fetchone()
+        except UniqueViolation as exc:
+            raise Conflict(f"skill name already exists: {skill.name}") from exc
+        return _skill({**row, "agent_ids": []})
+
+    def save_skill(self, skill: Skill) -> Skill:
+        try:
+            with self.tx() as conn:
+                row = conn.execute(
+                    """
+                    UPDATE skills
+                    SET name = %s, description = %s, body = %s, updated_at = now()
+                    WHERE id = %s
+                    RETURNING *
+                    """,
+                    (skill.name, skill.description, skill.body, skill.id),
+                ).fetchone()
+        except UniqueViolation as exc:
+            raise Conflict(f"skill name already exists: {skill.name}") from exc
+        if row is None:
+            raise NotFound(str(skill.id))
+        saved = self.get_skill(skill.id)
+        if saved is None:
+            raise NotFound(str(skill.id))
+        return saved
+
+    def delete_skill(self, skill_id: UUID) -> None:
+        with self.tx() as conn:
+            row = conn.execute("DELETE FROM skills WHERE id = %s RETURNING id", (skill_id,)).fetchone()
+        if row is None:
+            raise NotFound(str(skill_id))
+
+    def set_skill_agents(self, skill_id: UUID, agent_ids: list[UUID]) -> Skill:
+        unique = list(dict.fromkeys(agent_ids))
+        with self.tx() as conn:
+            skill = conn.execute("SELECT id FROM skills WHERE id = %s", (skill_id,)).fetchone()
+            if skill is None:
+                raise NotFound(str(skill_id))
+            if unique:
+                rows = conn.execute(
+                    "SELECT id FROM agents WHERE id = ANY(%s) AND deleted_at IS NULL",
+                    (unique,),
+                ).fetchall()
+                found = {row["id"] for row in rows}
+                missing = [str(item) for item in unique if item not in found]
+                if missing:
+                    raise NotFound("unknown agents: " + ", ".join(missing))
+            conn.execute("DELETE FROM agent_skills WHERE skill_id = %s", (skill_id,))
+            for agent_id in unique:
+                conn.execute(
+                    "INSERT INTO agent_skills (agent_id, skill_id) VALUES (%s, %s)",
+                    (agent_id, skill_id),
+                )
+        saved = self.get_skill(skill_id)
+        if saved is None:
+            raise NotFound(str(skill_id))
+        return saved
+
+    def skill_bodies_for_agent(self, agent_id: UUID) -> list[str]:
+        with self.tx() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.body
+                FROM skills s
+                JOIN agent_skills a ON a.skill_id = s.id
+                WHERE a.agent_id = %s
+                ORDER BY s.name
+                """,
+                (agent_id,),
+            ).fetchall()
+        return [str(row["body"]) for row in rows]
+
+    def list_panel_records(self, kind: str) -> list[dict]:
+        with self.tx() as conn:
+            rows = conn.execute(
+                "SELECT * FROM panel_records WHERE kind = %s ORDER BY name, created_at",
+                (kind,),
+            ).fetchall()
+        return [_panel_record(row) for row in rows]
+
+    def get_panel_record(self, record_id: UUID) -> dict | None:
+        with self.tx() as conn:
+            row = conn.execute("SELECT * FROM panel_records WHERE id = %s", (record_id,)).fetchone()
+        return _panel_record(row) if row else None
+
+    def insert_panel_record(self, record_id: UUID, kind: str, name: str, body: dict) -> dict:
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO panel_records (id, kind, name, body)
+                VALUES (%s, %s, %s, %s)
+                RETURNING *
+                """,
+                (record_id, kind, name, _json(body)),
+            ).fetchone()
+        return _panel_record(row)
+
+    def save_panel_record(self, record_id: UUID, name: str, body: dict) -> dict:
+        with self.tx() as conn:
+            row = conn.execute(
+                """
+                UPDATE panel_records
+                SET name = %s, body = %s, updated_at = now()
+                WHERE id = %s
+                RETURNING *
+                """,
+                (name, _json(body), record_id),
+            ).fetchone()
+        if row is None:
+            raise NotFound(str(record_id))
+        return _panel_record(row)
+
+    def delete_panel_record(self, record_id: UUID) -> None:
+        with self.tx() as conn:
+            row = conn.execute("DELETE FROM panel_records WHERE id = %s RETURNING id", (record_id,)).fetchone()
+        if row is None:
+            raise NotFound(str(record_id))
+
     def get_profile(self, name: str) -> dict | None:
         with self.tx() as conn:
             row = conn.execute("SELECT body FROM farm_profiles WHERE name = %s", (name,)).fetchone()
@@ -1025,6 +1184,23 @@ def _task(row: dict) -> Task:
 
 def _finding(row: dict) -> Finding:
     return Finding.model_validate(dict(row))
+
+
+def _panel_record(row: dict) -> dict:
+    return {
+        "id": row["id"],
+        "kind": row["kind"],
+        "name": row["name"],
+        "body": _loads(row["body"], {}),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _skill(row: dict) -> Skill:
+    data = dict(row)
+    data["agent_ids"] = list(data.get("agent_ids") or [])
+    return Skill.model_validate(data)
 
 
 def _patch(row: dict) -> Patch:

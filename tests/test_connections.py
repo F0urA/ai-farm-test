@@ -49,6 +49,23 @@ def test_saved_api_key_is_not_returned_and_base_url_is_pinned(tmp_path):
         book.save({"provider": "openai", "model": "gpt-4.1-mini", "base_url": "https://evil.example/v1", "api_key": "sk-other"})
 
 
+def test_saved_connection_can_become_the_dialogue_model(tmp_path):
+    settings = _settings(tmp_path)
+    book = ConnectionBook(settings)
+    book.save({"provider": "openai", "model": "gpt-4.1-mini", "api_key": "sk-first-secret", "use_for_dialogue": True})
+    second = book.save({"provider": "deepseek", "model": "deepseek-chat", "api_key": "sk-second-secret"})
+    chosen = book.use(second["id"])
+    assert chosen["selected"] is True
+    assert "sk-second-secret" not in json.dumps(chosen)
+    dialogue = ModelProfiles(settings).view()["dialogue"]
+    assert dialogue["provider"] == "deepseek"
+    assert dialogue["model"] == "deepseek-chat"
+    assert dialogue["key_set"] is True
+    assert dialogue.get("api_key") is None
+    selected = [row["id"] for row in book.view()["connections"] if row["selected"]]
+    assert selected == [second["id"]]
+
+
 def test_grok_sign_in_keeps_the_device_code_and_token_on_the_server(tmp_path):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/device/code"):

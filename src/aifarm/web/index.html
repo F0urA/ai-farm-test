@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>AI Farm</title>
+  <link rel="stylesheet" href="/panel/app.css">
+</head>
+<body>
+  <div id="boot" role="status">Проверка входа…</div>
+
+  <div id="login" class="login" hidden>
+    <section class="brand" aria-hidden="true">
+      <div class="brand-rings">
+        <span></span><span></span><span></span>
+        <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M32 6 54 16v16c0 14.2-9.2 23.4-22 27.2C19.2 55.4 10 46.2 10 32V16Z" fill="none" stroke="currentColor" stroke-width="2.4"/>
+          <path d="M23 33.5 29.2 40 42 25" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <p class="brand-name">AI Farm</p>
+      <p class="brand-line">Attack Defence</p>
+    </section>
+
+    <section class="login-pane">
+      <form id="login-form" class="login-card" autocomplete="on">
+        <header class="login-head">
+          <h1>Вход</h1>
+          <p>Введите пароль оператора, чтобы открыть панель фермы.</p>
+        </header>
+
+        <label class="field">
+          <span>Имя</span>
+          <input id="username" name="username" value="operator" readonly autocomplete="username">
+        </label>
+
+        <label class="field">
+          <span>Пароль</span>
+          <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Пароль оператора" autofocus>
+        </label>
+        <p class="hint">Сейчас это значение <code>FARM_API_TOKEN</code>. Отдельных учётных записей ещё нет.</p>
+
+        <label class="agree">
+          <input id="agree-terms" type="checkbox">
+          <span>Я прочитал и согласен с <button type="button" id="open-terms" class="link">условиями использования</button></span>
+        </label>
+
+        <p id="login-error" class="error" hidden></p>
+        <p id="login-health" class="hint" hidden></p>
+        <button id="login-submit" class="primary" type="submit" disabled>Войти</button>
+      </form>
+    </section>
+  </div>
+
+  <div id="app" class="shell" hidden>
+    <aside class="side">
+      <div class="side-brand">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M32 6 54 16v16c0 14.2-9.2 23.4-22 27.2C19.2 55.4 10 46.2 10 32V16Z" fill="none" stroke="currentColor" stroke-width="2.4"/>
+          <path d="M23 33.5 29.2 40 42 25" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div>
+          <strong>AI Farm</strong>
+          <small>Attack Defence</small>
+        </div>
+      </div>
+      <nav aria-label="Разделы">
+        <p class="nav-label">AI & Tools</p>
+        <a data-route="llm" href="/system/llm/">LLM</a>
+        <a data-route="agents" href="/system/agents/">Агенты</a>
+        <a data-route="skills" href="/system/skills/">Навыки</a>
+        <a data-route="tools" href="/system/tools/">Инструменты</a>
+        <a data-route="mcp" href="/system/mcp/">MCP</a>
+      </nav>
+      <div class="side-foot">
+        <span id="who">operator</span>
+        <button id="logout" type="button" class="ghost">Выйти</button>
+      </div>
+    </aside>
+    <main id="workspace" class="workspace"></main>
+  </div>
+
+  <dialog id="terms">
+    <form method="dialog" class="terms">
+      <header>
+        <h2>Условия использования AI Farm</h2>
+        <p>Прочитайте текст до конца. Кнопка согласия откроется внизу.</p>
+      </header>
+      <div id="terms-body" class="terms-body" tabindex="0">
+        <p class="terms-lead">Панель управляет фермой на лабораторных сервисах, которые вы сами поставили. Ферма не является средством атаки.</p>
+        <section>
+          <h3>1. Что делает ферма</h3>
+          <p>Она читает дерево своего сервиса, готовит правку в отдельном git worktree и проверяет её тестами этого сервиса. Каталог сервиса она не переписывает. Остановка фермы не останавливает защищаемые сервисы.</p>
+        </section>
+        <section>
+          <h3>2. Где можно работать</h3>
+          <p>Только на системах, которые принадлежат вам или которые вам явно разрешено проверять в лаборатории. Чужие системы, выход за разрешённый контур и любые действия вне своей установки запрещены.</p>
+        </section>
+        <section>
+          <h3>3. Вход</h3>
+          <p>Имя на форме фиксировано: operator. Пароль — токен API этой установки. Токен хранится в памяти вкладки и уходит на сервер как есть. Отдельных пользователей и ролей в этой версии нет.</p>
+        </section>
+        <section>
+          <h3>4. Ключи моделей</h3>
+          <p>Ключ и токен подписки записываются на сервере и в ответах панели не показываются. Подписка на чат не является ключом API: ChatGPT и Grok подключаются своим входом, ключ платформы — отдельной записью. Проверка «pong» делает один короткий живой запрос и расходует квоту провайдера.</p>
+        </section>
+        <section>
+          <h3>5. Диалог и агенты</h3>
+          <p>Подключение, отмеченное для диалога, не меняет модель в карточке агента. Модель, промпт, текст навыка и галочки инструментов задаются в разделах «Агенты», «Навыки» и «Инструменты». Агенту можно выдать только инструменты рабочего дерева: список файлов, чтение, поиск, semgrep и запись файла.</p>
+        </section>
+        <section>
+          <h3>6. Ответственность</h3>
+          <p>Вы отвечаете за токен, за ключи, которые сохраняете, и за то, к каким сервисам ферма имеет доступ. Авторы не получают эти секреты: панель ходит только в API вашей установки.</p>
+        </section>
+      </div>
+      <footer>
+        <p id="terms-status">Прокрутите условия до конца</p>
+        <div class="terms-actions">
+          <button type="submit" value="cancel" class="ghost">Закрыть</button>
+          <button id="terms-agree" type="submit" value="agree" disabled>Я прочитал и согласен</button>
+        </div>
+      </footer>
+    </form>
+  </dialog>
+
+  <script src="/panel/app.js"></script>
+  <script src="/panel/system.js"></script>
+</body>
+</html>
