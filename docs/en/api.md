@@ -21,6 +21,11 @@ Prefix `/api/v1`. Except for `/health`, send `Authorization: Bearer <FARM_API_TO
 | POST | `/api/v1/profiles/{name}/apply` | Apply through the lifecycle. A second call is idempotent. |
 | GET | `/api/v1/usage` | Tokens and cost by farm, agent, model, and task. `cost_micro` is null when a price is unknown. |
 | GET | `/api/v1/models` | Provider catalog and the dialogue settings, without the key. |
+| GET | `/api/v1/connections` | Catalog and saved connections, without secrets. |
+| POST | `/api/v1/connections` | Save a key or a completed sign-in. `api_key` is write-only. |
+| DELETE | `/api/v1/connections/{id}` | Remove a connection and its secret. |
+| POST | `/api/v1/connections/sign-in` | Start, poll, exchange, and finish sign-in. The token is not in the response. |
+| GET | `/api/v1/connections/{id}/models` | List models with the saved secret. |
 | PUT | `/api/v1/models/dialogue` | Save the dialogue model. `api_key` is write-only. |
 | POST | `/api/v1/models/check` | One short live "pong" call. |
 | POST | `/api/v1/consult` | Explain a farm snapshot. It cannot change agents or tasks. 409 when no model is configured. `stream: true` returns SSE. |

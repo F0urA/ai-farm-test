@@ -109,6 +109,7 @@ class ModelSaveBody(BaseModel):
     fallback_model: str = ""
     api_key: str | None = None
     chatgpt: dict | None = None
+    grok: dict | None = None
 
 
 class ModelCheckBody(BaseModel):
@@ -117,6 +118,28 @@ class ModelCheckBody(BaseModel):
     base_url: str | None = None
     fallback_model: str | None = None
     api_key: str | None = None
+
+
+class ConnectionBody(BaseModel):
+    provider: str
+    model: str
+    base_url: str = ""
+    fallback_model: str = ""
+    api_key: str | None = None
+    use_for_dialogue: bool = False
+    chatgpt: dict | None = None
+    grok: dict | None = None
+
+
+class SignInBody(BaseModel):
+    provider: str
+    action: str
+    attempt_id: str = ""
+    redirect_uri: str = ""
+    code: str = ""
+    state: str = ""
+    model: str = ""
+    use_for_dialogue: bool = False
 
 
 class ServiceCreate(BaseModel):
@@ -303,6 +326,56 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
         store.audit("operator", "models.dialogue", "model", body.provider, {"model": body.model})
         return saved
 
+    @app.get("/api/v1/connections", dependencies=[Depends(authorized)])
+    def list_connections():
+        from aifarm.models.connections import ConnectionBook
+
+        return ConnectionBook(settings).view()
+
+    @app.post("/api/v1/connections", dependencies=[Depends(authorized)])
+    def save_connection(body: ConnectionBody):
+        from aifarm.models.connections import ConnectError, ConnectionBook
+
+        try:
+            saved = ConnectionBook(settings).save(body.model_dump())
+        except ConnectError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail) from None
+        store.audit("operator", "connections.save", "connection", body.provider, {"model": body.model})
+        return saved
+
+    @app.delete("/api/v1/connections/{connection_id}", dependencies=[Depends(authorized)])
+    def delete_connection(connection_id: str):
+        from aifarm.models.connections import ConnectError, ConnectionBook
+
+        try:
+            removed = ConnectionBook(settings).remove(connection_id)
+        except ConnectError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail) from None
+        store.audit("operator", "connections.remove", "connection", connection_id, {})
+        return removed
+
+    @app.post("/api/v1/connections/sign-in", dependencies=[Depends(authorized)])
+    def connection_sign_in(body: SignInBody):
+        from aifarm.models.connections import ConnectError, ConnectionBook
+
+        try:
+            return ConnectionBook(settings).sign_in(body.model_dump())
+        except ConnectError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)[:300]) from None
+
+    @app.get("/api/v1/connections/{connection_id}/models", dependencies=[Depends(authorized)])
+    def connection_models(connection_id: str):
+        from aifarm.models.connections import ConnectError, ConnectionBook
+
+        try:
+            return ConnectionBook(settings).list_models(connection_id)
+        except ConnectError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail) from None
+
     @app.post("/api/v1/models/check", dependencies=[Depends(authorized)])
     def check_model(body: ModelCheckBody):
         import time
@@ -321,15 +394,19 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
             raise HTTPException(status_code=409, detail="Dialogue model is not configured.")
         started = time.perf_counter()
         try:
-            if provider == "chatgpt":
+            if provider in {"chatgpt", "grok"}:
                 from aifarm.services.lead import _complete
 
-                if current is None or current.get("provider") != "chatgpt":
-                    raise RuntimeError("ChatGPT plan usage is not granted. Sign in again and allow plan usage.")
+                if current is None or current.get("provider") != provider:
+                    raise RuntimeError("Subscription sign-in is not granted. Sign in again.")
+                current = dict(current)
+                current["model"] = model_name
                 result = _complete(
                     current,
                     [{"role": "user", "content": "Reply with exactly the word pong and nothing else."}],
                     profiles,
+                    max_tokens=16,
+                    timeout=30,
                 )
             else:
                 result = call_provider(
@@ -393,7 +470,26 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
             call["model"] = body.model.strip()
         messages = _consult_prompt(store, clean)
         if body.stream:
+            if call.get("provider") == "chatgpt":
+                return _consult_once(store, call, messages, ModelProfiles(settings))
+            if call.get("provider") == "grok":
+                from aifarm.models.subscriptions import prepare
+
+                call = prepare(call, ModelProfiles(settings))
             return _consult_stream(store, call, messages)
+        if call.get("provider") in {"chatgpt", "grok"}:
+            from aifarm.services.lead import _complete
+
+            result = _complete(call, messages, ModelProfiles(settings), max_tokens=800, timeout=60)
+            _record_dialogue(store, result)
+            return {
+                "text": result.text,
+                "model": result.model,
+                "prompt_tokens": result.prompt_tokens,
+                "completion_tokens": result.completion_tokens,
+                "cost_micro": result.cost_micro,
+                "streamed": False,
+            }
         from aifarm.models.gateway import call_provider
 
         result = call_provider(
@@ -581,6 +677,27 @@ def _record_dialogue(store: FarmStore, result) -> None:
     )
 
 
+def _consult_once(store: FarmStore, call: dict, messages: list[dict], profiles):
+    import json
+
+    from aifarm.services.lead import _complete
+
+    def generate():
+        try:
+            result = _complete(call, messages, profiles, max_tokens=800, timeout=60)
+            _record_dialogue(store, result)
+            yield f"data: {json.dumps({'delta': result.text})}\n\n"
+            yield f"data: {json.dumps({'done': True, 'model': result.model, 'prompt_tokens': result.prompt_tokens, 'completion_tokens': result.completion_tokens, 'cost_micro': result.cost_micro, 'streamed': True})}\n\n"
+        except Exception as exc:
+            oauth = call.get("oauth") or {}
+            detail = _hide_secret(str(exc), call.get("api_key") or "")
+            detail = _hide_secret(detail, str(oauth.get("access_token") or ""))
+            detail = _hide_secret(detail, str(oauth.get("refresh_token") or ""))
+            yield f"data: {json.dumps({'error': detail})}\n\n"
+
+    return StreamingResponse(generate(), media_type="text/event-stream")
+
+
 def _consult_stream(store: FarmStore, call: dict, messages: list[dict]):
     import json
 
@@ -606,7 +723,10 @@ def _consult_stream(store: FarmStore, call: dict, messages: list[dict]):
                 _record_dialogue(store, result)
                 yield f"data: {json.dumps({'done': True, 'model': result.model, 'prompt_tokens': result.prompt_tokens, 'completion_tokens': result.completion_tokens, 'cost_micro': result.cost_micro, 'streamed': True})}\n\n"
         except Exception as exc:
+            oauth = call.get("oauth") or {}
             detail = _hide_secret(str(exc), call.get("api_key") or "")
+            detail = _hide_secret(detail, str(oauth.get("access_token") or ""))
+            detail = _hide_secret(detail, str(oauth.get("refresh_token") or ""))
             yield f"data: {json.dumps({'error': detail})}\n\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream")

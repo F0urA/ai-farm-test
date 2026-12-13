@@ -16,7 +16,7 @@ The registry is `src/aifarm/cli/registry.py`. An unavailable command prints why 
 | /tasks /task /queue /cancel /results | yes | Queue, one task, cancel |
 | /history /events | yes | Audit. `/events` shows rows newer than the previous call |
 | /models /model | yes | `/model` is the dialogue-provider wizard. `/model agent` changes one card. The key is not printed |
-| /providers | no | There is no provider registry |
+| /providers | yes | API and subscription catalog, plus saved connections. `remove` deletes the secret |
 | /budget /usage | yes | `GET /api/v1/usage`. An unknown price is not shown as zero |
 | /services /profiles | yes | Lists |
 | /profile | yes | Preview first. Apply only after confirmation |

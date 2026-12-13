@@ -25,8 +25,12 @@ class ModelProfiles:
         dialogue = dict(public.get("dialogue") or self._from_env())
         key = secrets.get("dialogue") or self.settings.llm_api_key
         oauth = secrets.get("chatgpt") if isinstance(secrets.get("chatgpt"), dict) else {}
+        grok = secrets.get("grok") if isinstance(secrets.get("grok"), dict) else {}
         if dialogue.get("provider") == "chatgpt":
             dialogue["key_set"] = bool(oauth.get("access_token")) and "chatgpt.tokens.use.direct" in (oauth.get("scopes") or [])
+            dialogue["plan_usage"] = dialogue["key_set"]
+        elif dialogue.get("provider") == "grok":
+            dialogue["key_set"] = bool(grok.get("access_token")) and "grok-cli:access" in (grok.get("scopes") or [])
             dialogue["plan_usage"] = dialogue["key_set"]
         else:
             dialogue["key_set"] = bool(key)
@@ -53,6 +57,7 @@ class ModelProfiles:
         if spec is None:
             return None
         oauth = secrets.get("chatgpt") if isinstance(secrets.get("chatgpt"), dict) else {}
+        connection_id = str(dialogue.get("connection_id") or "")
         if spec.wire == "chatgpt":
             if "chatgpt.tokens.use.direct" not in (oauth.get("scopes") or []):
                 return None
@@ -63,6 +68,20 @@ class ModelProfiles:
                 "api_key": "",
                 "fallback_model": "",
                 "oauth": oauth,
+                "connection_id": connection_id,
+            }
+        if spec.sign_in == "grok":
+            grok = secrets.get("grok") if isinstance(secrets.get("grok"), dict) else {}
+            if "grok-cli:access" not in (grok.get("scopes") or []) or not grok.get("access_token"):
+                return None
+            return {
+                "provider": provider,
+                "model": model,
+                "base_url": str(dialogue.get("base_url") or spec.default_base_url),
+                "api_key": str(grok.get("access_token") or ""),
+                "fallback_model": str(dialogue.get("fallback_model") or ""),
+                "oauth": grok,
+                "connection_id": connection_id,
             }
         if spec.key_required and not key:
             return None
@@ -87,12 +106,15 @@ class ModelProfiles:
             raise ValueError("base URL is required")
         fallback = str(body.get("fallback_model") or "").strip()
         public = self._public()
-        public["dialogue"] = {
+        dialogue = {
             "provider": provider,
             "base_url": base_url or spec.default_base_url,
             "model": model,
             "fallback_model": fallback,
         }
+        if body.get("connection_id"):
+            dialogue["connection_id"] = str(body["connection_id"])
+        public["dialogue"] = dialogue
         self._write_public(public)
         secrets = self._secrets()
         if spec.wire == "chatgpt":
@@ -107,16 +129,43 @@ class ModelProfiles:
                     "scopes": list(bundle.get("scopes") or []),
                 }
                 self._write_secrets(secrets)
+        elif spec.sign_in == "grok":
+            bundle = body.get("grok") if isinstance(body.get("grok"), dict) else None
+            if bundle:
+                secrets["grok"] = {
+                    "access_token": str(bundle.get("access_token") or ""),
+                    "refresh_token": str(bundle.get("refresh_token") or ""),
+                    "client_id": str(bundle.get("client_id") or ""),
+                    "expires_at": int(bundle.get("expires_at") or 0),
+                    "scopes": list(bundle.get("scopes") or []),
+                }
+                self._write_secrets(secrets)
         elif body.get("api_key"):
             secrets["dialogue"] = str(body["api_key"])
             self._write_secrets(secrets)
         return self.view()["dialogue"]
 
     def replace_chatgpt(self, bundle: dict) -> None:
+        self.replace_oauth("chatgpt", bundle)
+
+    def replace_oauth(self, provider: str, bundle: dict) -> None:
+        if provider not in {"chatgpt", "grok"}:
+            raise ValueError(f"unknown oauth provider {provider}")
         secrets = self._secrets()
-        current = secrets.get("chatgpt") if isinstance(secrets.get("chatgpt"), dict) else {}
+        current = secrets.get(provider) if isinstance(secrets.get(provider), dict) else {}
         current.update(bundle)
-        secrets["chatgpt"] = current
+        secrets[provider] = current
+        self._write_secrets(secrets)
+
+    def clear_dialogue(self) -> None:
+        public = self._public()
+        provider = str((public.get("dialogue") or {}).get("provider") or "")
+        public["dialogue"] = {"provider": "", "base_url": "", "model": "", "fallback_model": "", "connection_id": ""}
+        self._write_public(public)
+        secrets = self._secrets()
+        secrets.pop("dialogue", None)
+        if provider in {"chatgpt", "grok"}:
+            secrets.pop(provider, None)
         self._write_secrets(secrets)
 
     def remember_check(self, *, ok: bool, detail: str) -> None:

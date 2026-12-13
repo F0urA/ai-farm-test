@@ -25,7 +25,9 @@ LiteLLM warning: `DeprecationWarning: There is no current event loop` in `_servi
 
 `/model` stores the dialogue provider on the server. The key is written to `model-secrets.json` with mode `0600` and is not returned by the API. That command does not change agent models. Those still change through `PATCH` or `/model agent`.
 
-The catalog, via LiteLLM and without a separate proxy: OpenAI, Anthropic, Gemini, xAI, DeepSeek, Z.ai, OpenRouter, Ollama, and a custom OpenAI-compatible URL. Anthropic uses the native `anthropic/` prefix. The others use `openai/<model>` and the vendor's documented `api_base`.
+The catalog, via LiteLLM and without a separate proxy: OpenAI, Anthropic, Gemini, xAI, DeepSeek, Z.ai, OpenRouter, Mistral, Groq, Together, Fireworks, Cerebras, Moonshot, NVIDIA, DeepInfra, Hugging Face, Poe, Synthetic, NanoGPT, Featherless, Chutes, Ollama Cloud, Inception, Venice, local Ollama, and a custom OpenAI-compatible URL. Anthropic uses the native `anthropic/` prefix. The others use `openai/<model>` and the vendor's documented `api_base`. A catalog base URL cannot be replaced.
+
+A subscription and an API key are different sign-ins. ChatGPT spends a Plus or Pro plan through the official OAuth flow. Grok spends a Grok or X subscription through the device-code flow at `auth.x.ai`; a console.x.ai key stays the `xai` provider. OpenRouter and Poe can issue a key from browser sign-in, and that key is billed to that account. The secret is not returned by the API.
 
 The check is one short "pong" call. It was not run: there is no key. `test_live_provider_when_configured` is still skipped.
 

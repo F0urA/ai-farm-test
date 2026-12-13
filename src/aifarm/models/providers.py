@@ -1,7 +1,9 @@
-"""Providers the gateway can actually call through LiteLLM.
+"""Providers the gateway can call.
 
-Each entry uses an official API, not a chat subscription. A missing key is not
-replaced with a guessed one.
+`auth=api` is an official API key. `auth=subscription` spends the operator's
+own plan through that vendor's sign-in. `auth=account` spends that account's
+credits, either with a key or with the vendor's browser sign-in. A chat plan
+is never treated as an API key, and a missing key is not invented.
 """
 
 from __future__ import annotations
@@ -17,7 +19,12 @@ class ProviderSpec:
     key_required: bool
     note: str
     # "openai" sends openai/{model} plus api_base. "anthropic" uses LiteLLM's native prefix.
+    # "chatgpt" is the ChatGPT plan flow and does not go through LiteLLM.
     wire: str
+    # api | subscription | account
+    auth: str = "api"
+    # Empty, or the sign-in flow id: chatgpt, grok, openrouter, poe.
+    sign_in: str = ""
 
 
 PROVIDERS: dict[str, ProviderSpec] = {
@@ -29,6 +36,8 @@ PROVIDERS: dict[str, ProviderSpec] = {
             "https://api.openai.com/v1",
             False,
             "Sign in with ChatGPT. Plus or Pro plan usage, via OpenAI OAuth. Not a pasted API key and not a browser cookie.",
+            "chatgpt",
+            "subscription",
             "chatgpt",
         ),
         ProviderSpec(
@@ -57,11 +66,21 @@ PROVIDERS: dict[str, ProviderSpec] = {
         ),
         ProviderSpec(
             "xai",
-            "xAI / Grok",
+            "xAI API",
             "https://api.x.ai/v1",
             True,
-            "API key from the xAI console. A Grok chat subscription is not a key.",
+            "API key from console.x.ai. A Grok or X subscription is not this key.",
             "openai",
+        ),
+        ProviderSpec(
+            "grok",
+            "Grok subscription",
+            "https://cli-chat-proxy.grok.com/v1",
+            True,
+            "Sign in with an existing Grok or X subscription. Device login at auth.x.ai. Not an API key, and not a browser cookie.",
+            "openai",
+            "subscription",
+            "grok",
         ),
         ProviderSpec(
             "deepseek",
@@ -84,7 +103,148 @@ PROVIDERS: dict[str, ProviderSpec] = {
             "OpenRouter",
             "https://openrouter.ai/api/v1",
             True,
-            "API key from OpenRouter.",
+            "API key, or browser sign-in that issues a key billed to that OpenRouter account.",
+            "openai",
+            "account",
+            "openrouter",
+        ),
+        ProviderSpec(
+            "mistral",
+            "Mistral",
+            "https://api.mistral.ai/v1",
+            True,
+            "API key from the Mistral console. A Le Chat subscription is not this key.",
+            "openai",
+        ),
+        ProviderSpec(
+            "groq",
+            "Groq",
+            "https://api.groq.com/openai/v1",
+            True,
+            "API key from the Groq console.",
+            "openai",
+        ),
+        ProviderSpec(
+            "together",
+            "Together AI",
+            "https://api.together.ai/v1",
+            True,
+            "API key from Together AI.",
+            "openai",
+        ),
+        ProviderSpec(
+            "fireworks",
+            "Fireworks AI",
+            "https://api.fireworks.ai/inference/v1",
+            True,
+            "API key from Fireworks AI.",
+            "openai",
+        ),
+        ProviderSpec(
+            "cerebras",
+            "Cerebras",
+            "https://api.cerebras.ai/v1",
+            True,
+            "API key from Cerebras.",
+            "openai",
+        ),
+        ProviderSpec(
+            "moonshot",
+            "Moonshot AI (Kimi)",
+            "https://api.moonshot.ai/v1",
+            True,
+            "API key from the Moonshot console. A Kimi chat subscription is not this key.",
+            "openai",
+        ),
+        ProviderSpec(
+            "nvidia",
+            "NVIDIA",
+            "https://integrate.api.nvidia.com/v1",
+            True,
+            "API key from NVIDIA NIM.",
+            "openai",
+        ),
+        ProviderSpec(
+            "deepinfra",
+            "DeepInfra",
+            "https://api.deepinfra.com/v1/openai",
+            True,
+            "API key from DeepInfra.",
+            "openai",
+        ),
+        ProviderSpec(
+            "huggingface",
+            "Hugging Face",
+            "https://router.huggingface.co/v1",
+            True,
+            "Access token from Hugging Face. Usage draws on that account's credits.",
+            "openai",
+            "account",
+        ),
+        ProviderSpec(
+            "poe",
+            "Poe",
+            "https://api.poe.com/v1",
+            True,
+            "API key from Poe. Browser sign-in is available when AIFARM_POE_CLIENT_ID is set. Points come from that Poe account.",
+            "openai",
+            "account",
+            "poe",
+        ),
+        ProviderSpec(
+            "synthetic",
+            "Synthetic",
+            "https://api.synthetic.new/openai/v1",
+            True,
+            "API key from Synthetic. Quota follows that account.",
+            "openai",
+        ),
+        ProviderSpec(
+            "nanogpt",
+            "NanoGPT",
+            "https://api.nano-gpt.com/api/v1",
+            True,
+            "API key from NanoGPT.",
+            "openai",
+        ),
+        ProviderSpec(
+            "featherless",
+            "Featherless",
+            "https://api.featherless.ai/v1",
+            True,
+            "API key from Featherless.",
+            "openai",
+        ),
+        ProviderSpec(
+            "chutes",
+            "Chutes",
+            "https://llm.chutes.ai/v1",
+            True,
+            "API key from Chutes. Limits follow that account and the selected model.",
+            "openai",
+        ),
+        ProviderSpec(
+            "ollama-cloud",
+            "Ollama Cloud",
+            "https://ollama.com/v1",
+            True,
+            "API key from Ollama Cloud. This is not the local Ollama server.",
+            "openai",
+        ),
+        ProviderSpec(
+            "inception",
+            "Inception",
+            "https://api.inceptionlabs.ai/v1",
+            True,
+            "API key from Inception.",
+            "openai",
+        ),
+        ProviderSpec(
+            "venice",
+            "Venice",
+            "https://api.venice.ai/api/v1",
+            True,
+            "API key from Venice.",
             "openai",
         ),
         ProviderSpec(
@@ -115,6 +275,8 @@ def public_providers() -> list[dict]:
             "default_base_url": spec.default_base_url,
             "key_required": spec.key_required,
             "note": spec.note,
+            "auth": spec.auth,
+            "sign_in": spec.sign_in,
         }
         for spec in PROVIDERS.values()
     ]

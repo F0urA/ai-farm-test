@@ -148,6 +148,22 @@ class FarmClient:
         body = self.request("POST", "/api/v1/models/check", payload)
         return body if isinstance(body, dict) else {}
 
+    def connections(self) -> dict:
+        body = self.request("GET", "/api/v1/connections")
+        return body if isinstance(body, dict) else {}
+
+    def save_connection(self, payload: dict) -> dict:
+        body = self.request("POST", "/api/v1/connections", payload)
+        return body if isinstance(body, dict) else {}
+
+    def delete_connection(self, connection_id: str) -> dict:
+        body = self.request("DELETE", f"/api/v1/connections/{connection_id}")
+        return body if isinstance(body, dict) else {}
+
+    def connection_sign_in(self, payload: dict) -> dict:
+        body = self.request("POST", "/api/v1/connections/sign-in", payload)
+        return body if isinstance(body, dict) else {}
+
     def lead(self, messages: list[dict], model: str | None = None) -> dict:
         body = self.request("POST", "/api/v1/lead", {"messages": messages, "model": model})
         return body if isinstance(body, dict) else {}

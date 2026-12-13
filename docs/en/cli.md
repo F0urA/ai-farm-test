@@ -77,7 +77,7 @@ Text that does not start with `/` goes to the orchestrator through `POST /api/v1
 
 ## Limits
 
-- The server has one `LLM_BASE_URL`. There is no provider registry: `/providers` says so.
+- The dialogue model is chosen with `/model` and stays separate from agent cards. `/providers` lists the API and subscription catalog. Executors still use `LLM_BASE_URL`.
 - `/restart` and `/logs` are unavailable because the API has no such operations.
 - There is no SSE. `/events` reads audit rows that were stored.
 - Until RBAC exists, do not publish the API on the public internet.

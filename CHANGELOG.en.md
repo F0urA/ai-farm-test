@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0 — 2026-12-13
+
+Connecting APIs and existing subscriptions.
+
+- The catalog separates an API key, a subscription, and an account. A chat plan is still not an API key.
+- ChatGPT keeps the OAuth flow with scope `chatgpt.tokens.use.direct`.
+- Grok uses the device-code sign-in at `auth.x.ai` for a Grok or X subscription. That is not an `api.x.ai` key. The token is not returned by the API.
+- OpenRouter and Poe browser sign-in issues a key for that account. Poe needs `AIFARM_POE_CLIENT_ID`. The callback is `127.0.0.1` only.
+- API-key providers added: Mistral, Groq, Together, Fireworks, Cerebras, Moonshot, NVIDIA, DeepInfra, Hugging Face, Synthetic, NanoGPT, Featherless, Chutes, Ollama Cloud, Inception, and Venice. A known provider's base URL is fixed.
+- Secrets are stored in `connection-secrets.json` with mode `0600`. `/providers` lists the catalog and saved connections.
+
 ## 0.5.1 — 2026-12-09
 
 The lead model can use a ChatGPT subscription.

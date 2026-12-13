@@ -53,11 +53,9 @@ def build_registry() -> Registry:
         CommandSpec("model", "Set the dialogue model for this CLI only.", "/model <name>", cmd_model),
         CommandSpec(
             "providers",
-            "Not available.",
-            "/providers",
-            cmd_unavailable,
-            available=False,
-            unavailable_reason="The server has one LLM_BASE_URL for every agent. There is no provider registry, so this command does not invent one.",
+            "API keys and subscription sign-ins the server can store.",
+            "/providers [remove <id>]",
+            cmd_providers,
         ),
         CommandSpec("budget", "Token and cost totals. Unknown cost is not shown as zero.", "/budget", cmd_budget),
         CommandSpec("usage", "Same numbers as /budget.", "/usage", cmd_budget),
@@ -426,8 +424,11 @@ def _model_show(shell) -> None:
         f"dialogue provider={dialogue.get('provider') or '-'} model={dialogue.get('model') or '-'} "
         f"key={'set' if dialogue.get('key_set') else 'missing'} fallback={dialogue.get('fallback_model') or '-'}"
     )
-    rows = [[item.get("id"), item.get("label"), "yes" if item.get("key_required") else "no"] for item in catalog.get("providers") or []]
-    shell.console.print(table("Providers", ["Id", "Name", "Key required"], rows))
+    rows = [
+        [item.get("id"), item.get("auth") or "api", item.get("label")]
+        for item in catalog.get("providers") or []
+    ]
+    shell.console.print(table("Providers", ["Id", "Auth", "Name"], rows))
     agent_rows = [[item.get("name"), item.get("model"), item.get("fallback_model") or ""] for item in catalog.get("agents") or []]
     shell.console.print(table("Agent models", ["Agent", "Model", "Fallback"], agent_rows))
     shell.note("Changing the dialogue model does not change these agent rows.")
@@ -454,13 +455,14 @@ def _chatgpt_sign_in(shell, spec: dict) -> None:
     if not shell.confirm("Save this ChatGPT sign-in as the lead model? Agent models stay unchanged."):
         shell.note("Not saved.")
         return
-    saved = shell.client.save_dialogue(
+    saved = shell.client.save_connection(
         {
             "provider": "chatgpt",
             "model": model,
             "base_url": spec.get("default_base_url") or "",
             "fallback_model": "",
             "chatgpt": signed["chatgpt"],
+            "use_for_dialogue": True,
         }
     )
     shell.dialog_model = saved.get("model") or model
@@ -492,7 +494,7 @@ def _model_wizard(shell) -> None:
 
         chosen = radiolist_dialog(
             title="Provider",
-            text="API access only. A chat subscription is not a key.",
+            text="API key, or a subscription sign-in. A chat plan is not an API key.",
             values=[(item["id"], f"{item['label']} — {item['note']}") for item in providers],
         ).run()
     spec = next((item for item in providers if item["id"] == chosen), None)
@@ -500,9 +502,17 @@ def _model_wizard(shell) -> None:
         shell.warn("No provider selected.")
         return
     shell.note(spec["note"])
-    if spec["id"] == "chatgpt":
+    if spec.get("sign_in") == "chatgpt":
         _chatgpt_sign_in(shell, spec)
         return
+    if spec.get("sign_in") == "grok":
+        _grok_sign_in(shell)
+        return
+    if spec.get("sign_in") in {"openrouter", "poe"}:
+        mode = shell.ask("sign-in or key", default="sign-in")
+        if mode.strip().lower() in {"sign-in", "signin", "account"}:
+            _account_sign_in(shell, spec["id"])
+            return
     base_url = shell.ask("Base URL", default=spec.get("default_base_url") or "")
     model = shell.ask("Model name")
     fallback = shell.ask("Fallback model on the same provider", default="")
@@ -528,10 +538,131 @@ def _model_wizard(shell) -> None:
     if not shell.confirm("Save this as the dialogue model? Other agents stay unchanged."):
         shell.note("Not saved.")
         return
-    saved = shell.client.save_dialogue(body)
+    body["use_for_dialogue"] = True
+    saved = shell.client.save_connection(body)
     shell.dialog_model = saved.get("model") or model
     shell.save_dialog_model()
     shell.note("Dialogue model saved. The key is not shown.")
+
+
+def cmd_providers(shell, args: list[str]) -> None:
+    if args[:1] == ["remove"]:
+        if len(args) != 2:
+            shell.warn("Usage: /providers remove <id>")
+            return
+        if not shell.confirm("Remove this saved connection? The secret is deleted."):
+            shell.note("Not removed.")
+            return
+        shell.client.delete_connection(args[1])
+        shell.note("Connection removed.")
+        return
+    catalog = shell.client.connections()
+    rows = [
+        [item.get("id"), item.get("auth") or "api", item.get("sign_in") or "-", item.get("label")]
+        for item in catalog.get("providers") or []
+    ]
+    shell.console.print(table("Providers", ["Id", "Auth", "Sign-in", "Name"], rows))
+    saved = [
+        [
+            item.get("id"),
+            item.get("provider"),
+            item.get("model") or "-",
+            "yes" if item.get("ready") else "no",
+            "yes" if item.get("selected") else "",
+        ]
+        for item in catalog.get("connections") or []
+    ]
+    shell.console.print(table("Connections", ["Id", "Provider", "Model", "Ready", "Dialogue"], saved))
+    shell.note("A chat plan is not an API key. Agent cards are unchanged until /model agent.")
+
+
+def _grok_sign_in(shell) -> None:
+    import time
+
+    started = shell.client.connection_sign_in({"provider": "grok", "action": "start"})
+    shell.note("Sign in with Grok. Open the URL and confirm the code. The token is not printed.")
+    shell.note(str(started.get("verification_uri") or ""))
+    shell.note("Code: " + str(started.get("user_code") or ""))
+    deadline = time.time() + int(started.get("expires_in") or 600)
+    interval = max(1, int(started.get("interval") or 5))
+    attempt = str(started.get("attempt_id") or "")
+    while time.time() < deadline:
+        time.sleep(interval)
+        status = shell.client.connection_sign_in({"provider": "grok", "action": "poll", "attempt_id": attempt})
+        if status.get("status") == "authorized":
+            _finish_sign_in(shell, "grok", attempt)
+            return
+        interval = max(1, int(status.get("interval") or interval))
+    shell.client.connection_sign_in({"provider": "grok", "action": "cancel", "attempt_id": attempt})
+    shell.warn("Grok sign-in timed out. Nothing was saved.")
+
+
+def _account_sign_in(shell, provider: str) -> None:
+    from aifarm.cli.account_login import Loopback
+
+    import webbrowser
+
+    loop = Loopback()
+    started = None
+    try:
+        started = shell.client.connection_sign_in(
+            {"provider": provider, "action": "start", "redirect_uri": loop.redirect}
+        )
+        url = str(started.get("authorization_url") or "")
+        shell.note("Continue in the browser. The key is not printed.")
+        shell.note(url)
+        webbrowser.open(url)
+        code = loop.wait(str(started.get("state") or ""))
+    except Exception as exc:
+        shell.warn(str(exc))
+        if isinstance(started, dict) and started.get("attempt_id"):
+            try:
+                shell.client.connection_sign_in(
+                    {"provider": provider, "action": "cancel", "attempt_id": started["attempt_id"]}
+                )
+            except Exception:
+                pass
+        return
+    finally:
+        loop.close()
+    exchanged = shell.client.connection_sign_in(
+        {
+            "provider": provider,
+            "action": "exchange",
+            "attempt_id": started.get("attempt_id"),
+            "code": code,
+            "state": started.get("state"),
+        }
+    )
+    _finish_sign_in(shell, provider, str(exchanged.get("attempt_id") or started.get("attempt_id") or ""))
+
+
+def _finish_sign_in(shell, provider: str, attempt_id: str) -> None:
+    model = shell.ask("Model name")
+    if not model:
+        shell.client.connection_sign_in({"provider": provider, "action": "cancel", "attempt_id": attempt_id})
+        shell.warn("No model selected. Nothing was saved.")
+        return
+    if not shell.confirm("Save this sign-in as the dialogue model? Agent models stay unchanged."):
+        shell.client.connection_sign_in({"provider": provider, "action": "cancel", "attempt_id": attempt_id})
+        shell.note("Not saved.")
+        return
+    saved = shell.client.connection_sign_in(
+        {
+            "provider": provider,
+            "action": "finish",
+            "attempt_id": attempt_id,
+            "model": model,
+            "use_for_dialogue": True,
+        }
+    )
+    shell.dialog_model = saved.get("model") or model
+    shell.save_dialog_model()
+    shell.note("Sign-in saved. The secret was not shown.")
+    result = shell.client.check_model({})
+    shell.note(
+        f"ok={result.get('ok')} text={result.get('text') or result.get('error')} elapsed_ms={result.get('elapsed_ms')}"
+    )
 
 
 def cmd_budget(shell, args: list[str]) -> None:

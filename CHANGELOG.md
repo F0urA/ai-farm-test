@@ -1,5 +1,16 @@
 # Журнал
 
+## 0.6.0 — 2026-12-13
+
+Подключение API и существующих подписок.
+
+- Каталог различает ключ API, подписку и счёт аккаунта. Ключ по-прежнему не считается подпиской на чат.
+- ChatGPT — прежний OAuth со scope `chatgpt.tokens.use.direct`.
+- Grok — device-code вход на `auth.x.ai` в подписку Grok или X. Это не ключ `api.x.ai`. Токен не возвращается API.
+- OpenRouter и Poe — вход в браузере, который выпускает ключ этого аккаунта. У Poe нужен `AIFARM_POE_CLIENT_ID`. Возврат только на `127.0.0.1`.
+- Добавлены ключи Mistral, Groq, Together, Fireworks, Cerebras, Moonshot, NVIDIA, DeepInfra, Hugging Face, Synthetic, NanoGPT, Featherless, Chutes, Ollama Cloud, Inception и Venice. Адрес известного провайдера фиксирован.
+- Секреты лежат в `connection-secrets.json` с правами `0600`. `/providers` показывает каталог и сохранённые подключения.
+
 ## 0.5.1 — 2026-12-09
 
 Ведущую модель можно войти через подписку ChatGPT.

@@ -25,7 +25,9 @@
 
 `/model` сохраняет провайдер диалога на сервере. Ключ пишется в `model-secrets.json` с правами `0600` и не возвращается API. Модели агентов этой командой не меняются. Их по-прежнему меняет `PATCH` или `/model agent`.
 
-Подключены каталогом, через LiteLLM, без отдельного прокси: OpenAI, Anthropic, Gemini, xAI, DeepSeek, Z.ai, OpenRouter, Ollama и произвольный OpenAI-совместимый URL. Anthropic идёт родным префиксом `anthropic/`. Остальные — `openai/<модель>` и официальный `api_base`.
+Подключены каталогом, через LiteLLM, без отдельного прокси: OpenAI, Anthropic, Gemini, xAI, DeepSeek, Z.ai, OpenRouter, Mistral, Groq, Together, Fireworks, Cerebras, Moonshot, NVIDIA, DeepInfra, Hugging Face, Poe, Synthetic, NanoGPT, Featherless, Chutes, Ollama Cloud, Inception, Venice, локальный Ollama и произвольный OpenAI-совместимый URL. Anthropic идёт родным префиксом `anthropic/`. Остальные — `openai/<модель>` и официальный `api_base`. Адрес из каталога нельзя подменить.
+
+Подписка и ключ — разные входы. ChatGPT тратит план Plus или Pro через официальный OAuth. Grok тратит подписку Grok или X через device-code на `auth.x.ai`; ключ console.x.ai остаётся провайдером `xai`. OpenRouter и Poe могут выпустить ключ входа в браузере, и этот ключ списывается с того аккаунта. Секрет не возвращается API.
 
 Проверка — один короткий запрос «pong». Пока ключа нет, она не выполнялась. `test_live_provider_when_configured` по-прежнему пропускается.
 
