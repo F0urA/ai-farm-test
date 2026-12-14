@@ -55,7 +55,8 @@ def _loads(value, default):
 
     if value is None:
         return default
-    if isinstance(value, str) and value[:1] in "[{":
+    # An empty string is a substring of every string, so `""[:1] in "[{ "` is true.
+    if isinstance(value, str) and value.startswith(("{", "[")):
         return json.loads(value)
     return value
 

@@ -43,6 +43,7 @@ class AgentCreate(BaseModel):
     type_key: str
     description: str = ""
     model: str | None = None
+    connection_id: str | None = None
     fallback_model: str | None = None
     system_prompt: str = ""
     tools: list[str] = Field(default_factory=list)
@@ -63,6 +64,7 @@ class AgentCreate(BaseModel):
 class AgentPatch(BaseModel):
     description: str | None = None
     model: str | None = None
+    connection_id: str | None = None
     fallback_model: str | None = None
     system_prompt: str | None = None
     tools: list[str] | None = None
@@ -161,6 +163,13 @@ class ModelCheckBody(BaseModel):
     base_url: str | None = None
     fallback_model: str | None = None
     api_key: str | None = None
+
+
+class OrchestratorBody(BaseModel):
+    prompt: str = ""
+    task_prompt: str = ""
+    connection_ids: list[str] = Field(default_factory=list)
+    model_connection_id: str = ""
 
 
 class ConnectionBody(BaseModel):
@@ -312,25 +321,34 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
 
     @app.get("/api/v1/agents", dependencies=[Depends(authorized)])
     def list_agents():
-        return [_dump(agent) for agent in store.list_agents()]
+        return [_agent_public(store, agent) for agent in store.list_agents()]
 
     @app.post("/api/v1/agents", dependencies=[Depends(authorized)])
     def create_agent(body: AgentCreate):
-        agent = AgentManager(store).create(body.model_dump())
+        payload = body.model_dump()
+        connection_id = payload.pop("connection_id", None)
+        agent = AgentManager(store).create(payload)
+        if connection_id is not None:
+            agent = _apply_agent_connection(store, settings, agent, connection_id)
         guard("POST", "/api/v1/agents", 200)
-        return _dump(agent)
+        return _agent_public(store, agent)
 
     @app.get("/api/v1/agents/{agent_id}", dependencies=[Depends(authorized)])
     def get_agent(agent_id: UUID):
         agent = store.get_agent(agent_id)
         if agent is None or agent.deleted_at is not None:
             raise NotFound(str(agent_id))
-        return _dump(agent)
+        return _agent_public(store, agent)
 
     @app.patch("/api/v1/agents/{agent_id}", dependencies=[Depends(authorized)])
     def patch_agent(agent_id: UUID, body: AgentPatch):
         fields = {key: value for key, value in body.model_dump().items() if value is not None and key in CONFIG_FIELDS}
-        return _dump(AgentManager(store).update(agent_id, fields))
+        agent = store.get_agent(agent_id)
+        if agent is None or agent.deleted_at is not None:
+            raise NotFound(str(agent_id))
+        if body.connection_id is not None:
+            fields["model"] = _connection_model(store, settings, agent_id, body.connection_id)
+        return _agent_public(store, AgentManager(store).update(agent_id, fields))
 
     @app.post("/api/v1/agents/{agent_id}/clone", dependencies=[Depends(authorized)])
     def clone_agent(agent_id: UUID, body: CloneBody):
@@ -506,6 +524,25 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
     @app.get("/api/v1/usage", dependencies=[Depends(authorized)])
     def usage():
         return store.usage_report()
+
+    @app.get("/api/v1/orchestrator", dependencies=[Depends(authorized)])
+    def get_orchestrator():
+        from aifarm.services.assignment import orchestrator_view
+
+        return orchestrator_view(store)
+
+    @app.put("/api/v1/orchestrator", dependencies=[Depends(authorized)])
+    def put_orchestrator(body: OrchestratorBody):
+        from aifarm.models.connections import ConnectionBook
+        from aifarm.services.assignment import save_orchestrator
+
+        known = {str(row.get("id") or "") for row in ConnectionBook(settings).view().get("connections") or []}
+        try:
+            saved = save_orchestrator(store, body.model_dump(), known)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        store.audit("operator", "orchestrator.save", "farm", "orchestrator", {"connections": len(saved["connection_ids"])})
+        return saved
 
     @app.get("/api/v1/models", dependencies=[Depends(authorized)])
     def list_models():
@@ -806,6 +843,39 @@ def _matches(given: str, expected: str) -> bool:
 
 def _dump(model) -> dict:
     return model.model_dump(mode="json")
+
+
+def _agent_public(store: FarmStore, agent) -> dict:
+    body = _dump(agent)
+    mapping = store.get_flag("agent_connections") or {}
+    body["connection_id"] = ""
+    if isinstance(mapping, dict):
+        body["connection_id"] = str(mapping.get(str(agent.id), "") or "")
+    return body
+
+
+def _connection_model(store: FarmStore, settings: Settings, agent_id: UUID, connection_id: str) -> str:
+    from aifarm.models.connections import ConnectionBook
+    from aifarm.services.assignment import bind_agent_connection
+
+    connection_id = connection_id.strip()
+    if not connection_id:
+        bind_agent_connection(store, str(agent_id), "")
+        return "unconfigured"
+    rows = ConnectionBook(settings).view().get("connections") or []
+    row = next((item for item in rows if item.get("id") == connection_id), None)
+    if row is None:
+        raise HTTPException(status_code=422, detail="Unknown connection.")
+    try:
+        bind_agent_connection(store, str(agent_id), connection_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return str(row.get("model") or "unconfigured")
+
+
+def _apply_agent_connection(store: FarmStore, settings: Settings, agent, connection_id: str):
+    model = _connection_model(store, settings, agent.id, connection_id)
+    return AgentManager(store).update(agent.id, {"model": model})
 
 
 def _json_dump(value) -> str:

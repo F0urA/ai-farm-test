@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 from aifarm.domain.enums import Autonomy, FindingStatus, PatchStatus, TaskStatus
 from aifarm.domain.errors import Conflict, NotFound, PolicyDenied
 from aifarm.domain.schemas import Approval, Finding, Patch, Task
+from aifarm.services.assignment import TASK_FLAG, allowed_connection_ids, pick_connection
 from aifarm.services.followups import research_followup, validation_followup
 from aifarm.storage.store import FarmStore
 
@@ -142,7 +143,7 @@ class Orchestrator:
             )
             if spec is None:
                 return None
-            return self._insert_followup(spec)
+            return self._insert_followup(spec, task)
         if task.task_type == "prepare_patch" and output.get("worktree"):
             patch = record_patch(
                 self.store,
@@ -157,7 +158,7 @@ class Orchestrator:
                 patch_id=patch.id,
                 worktree=str(output["worktree"]),
             )
-            return self._insert_followup(spec)
+            return self._insert_followup(spec, task)
         return None
 
     def decide(self, approval_id: UUID, decision: str) -> Task:
@@ -202,7 +203,15 @@ class Orchestrator:
                 return {"ok": False, "error": f"{agent_name} is disabled"}
             if task_type not in agent.accepted_task_types:
                 return {"ok": False, "error": f"{agent_name} does not accept {task_type}"}
-        instruction = str(item.get("instruction") or "")[:2000]
+        instruction = str(item.get("instruction") or "")
+        connection_id, connection_error = pick_connection(
+            allowed_connection_ids(self.store),
+            str(item.get("connection_id") or ""),
+        )
+        if connection_error:
+            return {"ok": False, "error": connection_error}
+        card = self.store.get_flag(TASK_FLAG)
+        operator_prompt = card if isinstance(card, str) else ""
         task = None
         try:
             task = self.submit(
@@ -210,7 +219,12 @@ class Orchestrator:
                     "task_type": task_type,
                     "service_id": service.id,
                     "parent_id": parent_id,
-                    "input": {"brief": instruction},
+                    "input": {
+                        "brief": instruction[:2000],
+                        "operator_prompt": operator_prompt,
+                        "orchestrator_goal": instruction,
+                        "connection_id": connection_id,
+                    },
                 },
                 actor="orchestrator",
             )
@@ -252,7 +266,12 @@ class Orchestrator:
         )
         return self.store.insert_finding(finding)
 
-    def _insert_followup(self, spec: dict) -> Task:
+    def _insert_followup(self, spec: dict, parent: Task | None = None) -> Task:
+        payload = dict(spec["input"])
+        if parent is not None:
+            for key in ("operator_prompt", "orchestrator_goal", "connection_id"):
+                if key in parent.input and key not in payload:
+                    payload[key] = parent.input[key]
         task = Task(
             id=uuid4(),
             parent_id=spec["parent_id"],
@@ -260,7 +279,7 @@ class Orchestrator:
             task_type=spec["task_type"],
             status=spec["status"],
             required_capabilities=spec["required_capabilities"],
-            input=spec["input"],
+            input=payload,
             idempotency_key=spec["idempotency_key"],
         )
         saved = self.store.create_task(task, depends_on=spec["depends_on"])

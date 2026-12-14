@@ -10,6 +10,7 @@ import uvicorn
 from aifarm.api.app import create_app
 from aifarm.config import Settings
 from aifarm.models.gateway import LiteLLMGateway, MissingModel
+from aifarm.runtime.box import choose_box
 from aifarm.runtime.runner import TaskRunner
 from aifarm.seed import seed
 from aifarm.storage.store import FarmStore
@@ -38,7 +39,7 @@ def main(argv: list[str] | None = None) -> None:
             else MissingModel()
         )
         checkpointer, _ctx = open_checkpointer(settings.database_url)
-        runner = TaskRunner(store, model, settings.data_dir, checkpointer)
+        runner = TaskRunner(store, model, settings.data_dir, checkpointer, box_factory=choose_box)
         run_forever(Worker(store, runner, lease_seconds=settings.lease_seconds), settings.poll_interval_seconds)
         return
     raise SystemExit(f"unknown command {command}")

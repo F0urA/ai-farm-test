@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, Future
 from uuid import UUID
 
 from aifarm.domain.enums import ActualState, DesiredState, TaskStatus
+from aifarm.runtime.box import LocalBox
 from aifarm.runtime.control import RunControl
 from aifarm.runtime.runner import RunResult, TaskRunner
 from aifarm.runtime.validate import validate_patch
@@ -105,7 +106,15 @@ class Worker:
                 return
             control = RunControl(self.store, agent_id, task_id, self.lease_seconds)
             if task.task_type == "validate_patch":
-                result = validate_patch(self.store, self.runner.data_dir, task)
+                from pathlib import Path
+
+                worktree = Path(str(task.input.get("worktree") or ""))
+                factory = self.runner.box_factory or (lambda path: LocalBox(path))
+                box = factory(worktree)
+                try:
+                    result = validate_patch(self.store, self.runner.data_dir, task, box=box)
+                finally:
+                    box.close()
             else:
                 result = self.runner.run(agent, task, control, resume=resume)
             self._apply(agent_id, task_id, result)

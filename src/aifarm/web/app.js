@@ -182,9 +182,10 @@ async function openPanel() {
 
 async function renderLlm() {
   workspace.replaceChildren(el("p", { class: "lede" }, ["Загрузка подключений…"]));
-  const [connections, models] = await Promise.all([
+  const [connections, models, orch] = await Promise.all([
     api("/api/v1/connections"),
     api("/api/v1/models"),
+    api("/api/v1/orchestrator"),
   ]);
   if (currentRoute() !== "llm") return;
   if (connections.status === 401 || models.status === 401) return;
@@ -192,10 +193,10 @@ async function renderLlm() {
     workspace.replaceChildren(el("p", { class: "error" }, [connections.error]));
     return;
   }
-  renderPanel(connections.body, models.ok ? models.body : null, models.ok ? "" : models.error);
+  renderPanel(connections.body, models.ok ? models.body : null, models.ok ? "" : models.error, orch.ok ? orch.body : null);
 }
 
-function renderPanel(catalog, modelsView, modelsError) {
+function renderPanel(catalog, modelsView, modelsError, orchestrator) {
   stopGrok();
   const providers = catalog.providers || [];
   const connections = catalog.connections || [];
@@ -208,6 +209,7 @@ function renderPanel(catalog, modelsView, modelsError) {
       ]),
     ]),
     dialogueCard(dialogue, modelsView, modelsError),
+    orchestratorCard(orchestrator || { prompt: "", task_prompt: "", connection_ids: [], model_connection_id: "" }, catalog),
     el("section", { class: "card stack" }, [
       el("h2", {}, ["Сохранённые подключения"]),
       connections.length
@@ -266,6 +268,55 @@ function dialogueCard(dialogue, modelsView, modelsError) {
   }
   bits.push(el("p", { class: "check", id: "dialogue-check" }));
   return el("section", { class: "card stack" }, bits);
+}
+
+function orchestratorCard(settings, catalog) {
+  const connections = (catalog && catalog.connections) || [];
+  const allowed = new Set(settings.connection_ids || []);
+  const options = [["", "Не выбрана"]].concat(
+    connections.map((row) => [row.id, row.provider + " · " + row.model]),
+  );
+  const form = el("form", { class: "card stack", id: "orch-form" }, [
+    el("h2", {}, ["Оркестратор"]),
+    el("p", { class: "meta" }, [
+      "Текст оркестратора дописывается перед контрактом назначения. Текст карточки задачи уходит воркеру целиком, оркестратор добавляет цель после него. Воркер получает модель только из отмеченных подключений.",
+    ]),
+    field("Промпт оркестратора", el("textarea", { id: "orch-prompt" }, [settings.prompt || ""])),
+    field("Текст карточки задачи", el("textarea", { id: "orch-task" }, [settings.task_prompt || ""])),
+    connections.length
+      ? checkGroup(
+          "Модели для воркеров",
+          connections.map((row) => [row.id, row.provider + " · " + row.model]),
+          allowed,
+          "orch-conn",
+        )
+      : el("p", { class: "meta" }, ["Сначала сохраните подключение ниже."]),
+    field("Модель оркестратора", selectOf("orch-model", options, settings.model_connection_id || "")),
+    el("p", { id: "orch-status", class: "check" }),
+    el("div", { class: "actions" }, [
+      el("button", { class: "primary", type: "submit" }, ["Сохранить оркестратор"]),
+    ]),
+  ]);
+  form.addEventListener("submit", (event) => saveOrchestrator(event));
+  return form;
+}
+
+async function saveOrchestrator(event) {
+  event.preventDefault();
+  const status = document.querySelector("#orch-status");
+  const ids = checked("orch-conn");
+  const modelId = valueOf("#orch-model");
+  if (modelId && !ids.includes(modelId)) ids.push(modelId);
+  const result = await api("/api/v1/orchestrator", {
+    method: "PUT",
+    body: JSON.stringify({
+      prompt: rawValue("#orch-prompt"),
+      task_prompt: rawValue("#orch-task"),
+      connection_ids: ids,
+      model_connection_id: modelId,
+    }),
+  });
+  setStatus(status, result.ok ? "Сохранено." : result.error, result.ok);
 }
 
 function connectionCard(row, providers) {
@@ -701,12 +752,19 @@ function stateLabel(value) {
 
 async function renderAgents() {
   workspace.replaceChildren(el("p", { class: "lede" }, ["Загрузка агентов…"]));
-  const [agents, tools] = await Promise.all([api("/api/v1/agents"), api("/api/v1/tools")]);
+  const [agents, tools, orch, connections] = await Promise.all([
+    api("/api/v1/agents"),
+    api("/api/v1/tools"),
+    api("/api/v1/orchestrator"),
+    api("/api/v1/connections"),
+  ]);
   if (currentRoute() !== "agents") return;
   if (!agents.ok || !tools.ok) {
     workspace.replaceChildren(el("p", { class: "error" }, [agents.ok ? tools.error : agents.error]));
     return;
   }
+  window.__orch = orch.ok ? orch.body : { connection_ids: [], agent_connections: {} };
+  window.__orchConnections = connections.ok ? connections.body : { connections: [] };
   const catalog = Array.isArray(tools.body) ? tools.body : [];
   const rows = agents.body || [];
   if (agentScreen.mode === "create") {
@@ -780,7 +838,7 @@ function drawAgentForm(agent, catalog) {
     ]) : "",
     field("Описание", el("input", { id: "agent-description", value: agent ? agent.description : "" })),
     el("div", { class: "split" }, [
-      field("Модель", el("input", { id: "agent-model", value: agent ? agent.model : "", placeholder: "Идентификатор модели" })),
+      field("Модель", agentModelSelect("agent-model", agent)),
       field("Запасная модель", el("input", { id: "agent-fallback", value: agent && agent.fallback_model ? agent.fallback_model : "" })),
     ]),
     field("Системный промпт", el("textarea", { id: "agent-prompt" }, [agent ? agent.system_prompt : ""])),
@@ -825,7 +883,8 @@ async function saveAgent(event, agent, catalog) {
   const tools = checked("tool").filter((name) => allowed.has(name));
   const body = {
     description: valueOf("#agent-description"),
-    model: valueOf("#agent-model") || "unconfigured",
+    connection_id: valueOf("#agent-model"),
+    model: valueOf("#agent-model") ? undefined : "unconfigured",
     fallback_model: valueOf("#agent-fallback"),
     system_prompt: rawValue("#agent-prompt"),
     tools,
@@ -1126,6 +1185,20 @@ async function deleteSkill(skill) {
   }
   skillScreen = { mode: "list", skillId: "" };
   await renderSkills();
+}
+
+function agentModelSelect(id, agent) {
+  const orch = window.__orch || { connection_ids: [], agent_connections: {} };
+  const catalog = window.__orchConnections || { connections: [] };
+  const allowed = new Set(orch.connection_ids || []);
+  const rows = (catalog.connections || []).filter((row) => allowed.has(row.id));
+  const current = agent && orch.agent_connections ? (orch.agent_connections[agent.id] || "") : "";
+  const options = [[
+    "",
+    rows.length ? "Не выбрана" : "Сначала отметьте подключения у оркестратора",
+  ]];
+  for (const row of rows) options.push([row.id, row.provider + " · " + row.model]);
+  return selectOf(id, options, current);
 }
 
 function field(label, control) {

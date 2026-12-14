@@ -87,7 +87,12 @@ function openSheet(title, node) {
 
 async function renderSystemLlm() {
   workspace.replaceChildren(el("p", { class: "lede" }, ["Загрузка профилей…"]));
-  const [profiles, settings] = await Promise.all([records("llm_profile"), records("llm_setting")]);
+  const [profiles, settings, orch, connections] = await Promise.all([
+    records("llm_profile"),
+    records("llm_setting"),
+    api("/api/v1/orchestrator"),
+    api("/api/v1/connections"),
+  ]);
   if (currentRoute() !== "llm" || window.__llmConnections) return;
   if (!profiles.ok || !settings.ok) {
     workspace.replaceChildren(el("p", { class: "error" }, [profiles.ok ? settings.error : profiles.error]));
@@ -113,7 +118,10 @@ async function renderSystemLlm() {
   let main;
   if (tab === "retry") main = retryForm(retry);
   else main = el("div", { class: "agent-grid" }, cards.length ? cards : [el("p", { class: "meta" }, ["Профилей пока нет."])]);
+  const catalog = connections.ok ? connections.body : { connections: [] };
+  const orchBody = orch.ok ? orch.body : { prompt: "", task_prompt: "", connection_ids: [], model_connection_id: "" };
   workspace.replaceChildren(el("div", { class: "stack" }, [
+    orchestratorCard(orchBody, catalog),
     pageHeader(
       "LLM",
       "Формат, модель и лимиты, общие для агентов. Звезда активного профиля — та карточка, которая отмечена «Активный».",
@@ -294,17 +302,21 @@ function retryForm(retry) {
 
 async function renderSystemAgents() {
   workspace.replaceChildren(el("p", { class: "lede" }, ["Загрузка агентов…"]));
-  const [agents, tools, skills, servers] = await Promise.all([
+  const [agents, tools, skills, servers, orch, connections] = await Promise.all([
     api("/api/v1/agents"),
     api("/api/v1/tools"),
     api("/api/v1/skills"),
     records("mcp_server"),
+    api("/api/v1/orchestrator"),
+    api("/api/v1/connections"),
   ]);
   if (currentRoute() !== "agents") return;
   if (!agents.ok || !tools.ok || !skills.ok || !servers.ok) {
     workspace.replaceChildren(el("p", { class: "error" }, ["Не удалось загрузить агентов."]));
     return;
   }
+  window.__orch = orch.ok ? orch.body : { connection_ids: [], agent_connections: {} };
+  window.__orchConnections = connections.ok ? connections.body : { connections: [] };
   window.__agentBundle = { agents: agents.body || [], tools: tools.body || [], skills: skills.body || [], servers: servers.body || [] };
   const cards = window.__agentBundle.agents.map((agent) => {
     const mcpCount = window.__agentBundle.servers.filter((server) => (server.body.agent_ids || []).includes(agent.id)).length;
@@ -395,7 +407,7 @@ function editAgent(agentId) {
 
 function promptForm(agent) {
   const form = el("form", { class: "stack" }, [
-    field("Модель по умолчанию", el("input", { id: "a-model", value: agent.model || "" })),
+    field("Модель", agentModelSelect("a-model", agent)),
     field("Запасная модель", el("input", { id: "a-fallback", value: agent.fallback_model || "" })),
     el("div", { class: "split" }, [
       field("Шагов цикла, 0 не используется", el("input", { id: "a-steps", type: "number", value: String(agent.max_iterations) })),
@@ -423,7 +435,7 @@ function promptForm(agent) {
     const result = await api("/api/v1/agents/" + agent.id, {
       method: "PATCH",
       body: JSON.stringify({
-        model: valueOf("#a-model") || "unconfigured",
+        connection_id: valueOf("#a-model"),
         fallback_model: valueOf("#a-fallback"),
         max_iterations: Number(valueOf("#a-steps")),
         timeout_seconds: Number(valueOf("#a-timeout")),

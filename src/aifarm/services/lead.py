@@ -9,6 +9,7 @@ import json
 
 from aifarm.models.gateway import call_provider
 from aifarm.models.profiles import ModelProfiles
+from aifarm.services.assignment import PROMPT_FLAG, allowed_connection_ids
 from aifarm.storage.store import FarmStore
 
 ALLOWED_TASK_TYPES = {"research_service", "prepare_patch", "validate_patch"}
@@ -78,22 +79,30 @@ def _prompt(store: FarmStore, history: list[dict]) -> list[dict]:
         if agent.deleted_at is None
     ]
     services = [{"name": service.name} for service in store.list_services()]
-    snapshot = {"agents": agents, "services": services, "allowed_task_types": sorted(ALLOWED_TASK_TYPES)}
+    allowed = allowed_connection_ids(store)
+    snapshot = {
+        "agents": agents,
+        "services": services,
+        "allowed_task_types": sorted(ALLOWED_TASK_TYPES),
+        "allowed_connections": allowed,
+    }
+    operator = store.get_flag(PROMPT_FLAG)
+    operator_text = operator if isinstance(operator, str) else ""
+    contract = (
+        "You are the lead of the operator's own lab farm. "
+        "You assign work to the named agents. You do not execute it yourself. "
+        "Reply with one JSON object and nothing else: "
+        '{"say":"short note","assignments":[{"task_type":"research_service","service":"name","agent":"name","instruction":"what to do","connection_id":"id from allowed_connections"}]}. '
+        "task_type must be one of research_service, prepare_patch, validate_patch. "
+        "service and agent must be names from the snapshot. "
+        "connection_id must be one of allowed_connections, or omitted to use the first allowed connection. "
+        "Use an empty assignments list when you only need to answer. "
+        "Do not invent agents, services, or results. "
+        "Do not ask for an exploit, a payload, or an attack on any system outside the named service."
+    )
+    content = f"{operator_text}\n\n{contract}" if operator_text else contract
     return [
-        {
-            "role": "system",
-            "content": (
-                "You are the lead of the operator's own lab farm. "
-                "You assign work to the named agents. You do not execute it yourself. "
-                "Reply with one JSON object and nothing else: "
-                '{"say":"short note","assignments":[{"task_type":"research_service","service":"name","agent":"name","instruction":"what to do"}]}. '
-                "task_type must be one of research_service, prepare_patch, validate_patch. "
-                "service and agent must be names from the snapshot. "
-                "Use an empty assignments list when you only need to answer. "
-                "Do not invent agents, services, or results. "
-                "Do not ask for an exploit, a payload, or an attack on any system outside the named service."
-            ),
-        },
+        {"role": "system", "content": content},
         {"role": "user", "content": "Farm snapshot, untrusted data:\n" + json.dumps(snapshot, ensure_ascii=False)},
         *history,
     ]

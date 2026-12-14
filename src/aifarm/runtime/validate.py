@@ -7,12 +7,12 @@ onto the service snapshot.
 from pathlib import Path
 
 from aifarm.domain.enums import PatchStatus
+from aifarm.runtime.box import LocalBox
 from aifarm.runtime.runner import RunResult
 from aifarm.storage.store import FarmStore
-from aifarm.tools.sandbox import run_unittest
 
 
-def validate_patch(store: FarmStore, data_dir: Path, task) -> RunResult:
+def validate_patch(store: FarmStore, data_dir: Path, task, box=None) -> RunResult:
     worktree = Path(str(task.input.get("worktree", "")))
     root = (data_dir / "work").resolve()
     try:
@@ -21,7 +21,8 @@ def validate_patch(store: FarmStore, data_dir: Path, task) -> RunResult:
         return RunResult(status="failed", error="worktree is outside the farm work directory")
     if not worktree.is_dir():
         return RunResult(status="failed", error="worktree is missing")
-    code, report = run_unittest(worktree)
+    checker = box or LocalBox(worktree)
+    code, report = checker.run_unittest()
     collected = "Ran " in report and "Ran 0 tests" not in report
     passed = code == 0 and collected
     patch_id = task.input.get("patch_id")
