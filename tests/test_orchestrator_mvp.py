@@ -258,3 +258,86 @@ def test_agent_model_comes_from_an_allowed_connection(store, tmp_path):
     with pytest.raises(ApiError) as caught:
         client.request("PATCH", f"/api/v1/agents/{agent.id}", {"connection_id": "c_other"})
     assert caught.value.status == 422
+
+
+def test_open_task_without_a_lead_model_creates_nothing(store, tmp_path):
+    settings = _seeded(store, tmp_path)
+    app = create_app(settings, store)
+    client = FarmClient("http://farm", settings.api_token, http=TestClient(app))
+    service = client.services()[0]
+    with pytest.raises(ApiError) as caught:
+        client.request(
+            "POST",
+            "/api/v1/tasks/open",
+            {"service_id": service["id"], "text": "Look at the service."},
+        )
+    assert caught.value.status == 409
+    assert client.tasks() == []
+
+
+def test_open_task_keeps_the_full_card_and_rejects_another_service(store, tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    from aifarm.domain.schemas import Service
+
+    settings = _seeded(store, tmp_path)
+    other = Service(
+        id=uuid4(),
+        name="other",
+        root_path=str(tmp_path),
+        test_command=["python", "-m", "unittest"],
+    )
+    store.insert_service(other)
+    app = create_app(settings, store)
+    client = FarmClient("http://farm", settings.api_token, http=TestClient(app))
+    client.save_dialogue(
+        {"provider": "ollama", "model": "tiny", "base_url": "http://127.0.0.1:11434/v1", "fallback_model": ""}
+    )
+    client.request(
+        "PUT",
+        "/api/v1/orchestrator",
+        {
+            "prompt": "",
+            "task_prompt": "global-card-must-stay-off-this-task",
+            "connection_ids": [],
+            "model_connection_id": "",
+        },
+    )
+    card = ("A" * 2000) + "TAIL-MARKER"
+    seen = {}
+
+    def assign(**kwargs):
+        seen["messages"] = kwargs["messages"]
+        return ModelResult(
+            text=json.dumps(
+                {
+                    "say": "split",
+                    "assignments": [
+                        {"task_type": "research_service", "service": "synthetic", "instruction": "read the check"},
+                        {"task_type": "research_service", "service": "other", "instruction": "ignore"},
+                    ],
+                }
+            ),
+            prompt_tokens=1,
+            completion_tokens=1,
+            model="tiny",
+        )
+
+    monkeypatch.setattr("aifarm.services.lead.call_provider", assign)
+    service = next(item for item in client.services() if item["name"] == "synthetic")
+    opened = client.request("POST", "/api/v1/tasks/open", {"service_id": service["id"], "text": card})
+    assert opened["assignments"][0]["ok"] is True
+    assert opened["assignments"][1]["ok"] is False
+    assert opened["assignments"][1]["error"] == "service must be synthetic"
+    sent = json.dumps(seen["messages"])
+    assert "TAIL-MARKER" not in sent
+    assert "A" * 2000 in sent
+    tasks = client.tasks()
+    parent = next(task for task in tasks if task["task_type"] == "orchestrate")
+    child = next(task for task in tasks if task["task_type"] == "research_service")
+    assert parent["input"]["operator_prompt"] == card
+    assert child["input"]["operator_prompt"] == card
+    assert child["input"]["operator_prompt"] != "global-card-must-stay-off-this-task"
+    assert child["service_id"] == service["id"]
+    assert all(task["service_id"] != str(other.id) for task in tasks)
+    assert client.request("GET", "/api/v1/orchestrator")["task_prompt"] == "global-card-must-stay-off-this-task"

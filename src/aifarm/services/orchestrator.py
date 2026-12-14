@@ -48,12 +48,27 @@ class Orchestrator:
         self.store.audit(actor, "task.create", "task", str(saved.id), {"type": saved.task_type})
         return saved
 
-    def receive(self, call: dict, messages: list[dict], profiles=None) -> dict:
-        """Take one operator request, split it, and assign the pieces to agents."""
+    def receive(
+        self,
+        call: dict,
+        messages: list[dict],
+        profiles=None,
+        *,
+        operator_card: str | None = None,
+        service_name: str | None = None,
+        service_id: UUID | None = None,
+    ) -> dict:
+        """Take one operator request, split it, and assign the pieces to agents.
+
+        operator_card, when set, is stored in full on each child. The model still
+        sees only the first 2000 characters of the operator message. A pinned
+        service_name rejects an assignment that names a different service.
+        """
 
         from aifarm.services.lead import propose
 
-        proposal = propose(self.store, call, messages, profiles)
+        model_messages = _model_messages(messages, operator_card)
+        proposal = propose(self.store, call, model_messages, profiles)
         base = {
             "say": proposal["say"],
             "model": proposal["model"],
@@ -66,12 +81,17 @@ class Orchestrator:
         if not items:
             return {**base, "assignments": [], "task_id": None}
 
-        brief = _operator_brief(messages)
+        brief = _operator_brief(model_messages)
+        parent_input = {"brief": brief}
+        if operator_card is not None:
+            parent_input["operator_prompt"] = operator_card
+            if service_name:
+                parent_input["service"] = service_name
+        parent_fields: dict = {"task_type": "orchestrate", "input": parent_input}
+        if service_id is not None:
+            parent_fields["service_id"] = str(service_id)
         try:
-            parent = self.submit(
-                {"task_type": "orchestrate", "input": {"brief": brief}},
-                actor="orchestrator",
-            )
+            parent = self.submit(parent_fields, actor="orchestrator")
         except (PolicyDenied, Conflict, NotFound) as exc:
             return {
                 **base,
@@ -82,7 +102,12 @@ class Orchestrator:
         outcomes = []
         child_ids = []
         for item in items:
-            outcome = self._dispatch(item, parent_id=parent.id)
+            outcome = self._dispatch(
+                item,
+                parent_id=parent.id,
+                operator_card=operator_card,
+                service_name=service_name,
+            )
             outcomes.append(outcome)
             if outcome.get("ok"):
                 child_ids.append(outcome["task_id"])
@@ -180,16 +205,25 @@ class Orchestrator:
         self.store.audit("operator", f"approval.{decision}", "approval", str(approval_id), {})
         return saved
 
-    def _dispatch(self, item: dict, *, parent_id: UUID) -> dict:
+    def _dispatch(
+        self,
+        item: dict,
+        *,
+        parent_id: UUID,
+        operator_card: str | None = None,
+        service_name: str | None = None,
+    ) -> dict:
         from aifarm.services.lead import ALLOWED_TASK_TYPES
 
         task_type = str(item.get("task_type") or "")
         if task_type not in ALLOWED_TASK_TYPES:
             return {"ok": False, "error": f"task type {task_type or '(empty)'} is not allowed"}
-        service_name = str(item.get("service") or "")
-        service = self.store.get_service_by_name(service_name)
+        asked = str(item.get("service") or "")
+        service = self.store.get_service_by_name(asked)
         if service is None:
-            return {"ok": False, "error": f"unknown service {service_name or '(empty)'}"}
+            return {"ok": False, "error": f"unknown service {asked or '(empty)'}"}
+        if service_name is not None and service.name != service_name:
+            return {"ok": False, "error": f"service must be {service_name}"}
         agent = None
         agent_name = str(item.get("agent") or "")
         if agent_name:
@@ -210,8 +244,11 @@ class Orchestrator:
         )
         if connection_error:
             return {"ok": False, "error": connection_error}
-        card = self.store.get_flag(TASK_FLAG)
-        operator_prompt = card if isinstance(card, str) else ""
+        if operator_card is not None:
+            operator_prompt = operator_card
+        else:
+            card = self.store.get_flag(TASK_FLAG)
+            operator_prompt = card if isinstance(card, str) else ""
         task = None
         try:
             task = self.submit(
@@ -301,6 +338,20 @@ def record_patch(store: FarmStore, *, task: Task, finding_id: UUID | None, workt
         status=PatchStatus.DRAFT,
     )
     return store.insert_patch(patch)
+
+
+def _model_messages(messages: list[dict], operator_card: str | None) -> list[dict]:
+    """The lead still receives a short operator message. The stored card stays whole."""
+
+    if operator_card is None:
+        return messages
+    short = []
+    for item in messages:
+        if str(item.get("role") or "") == "user":
+            short.append({"role": "user", "content": str(item.get("content") or "")[:2000]})
+        else:
+            short.append(dict(item))
+    return short
 
 
 def _operator_brief(messages: list[dict]) -> str:

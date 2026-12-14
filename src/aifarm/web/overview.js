@@ -587,5 +587,3 @@ function selectingTranscript() {
   const selection = document.getSelection();
   return Boolean(box && selection && !selection.isCollapsed && selection.anchorNode && box.contains(selection.anchorNode));
 }
-
-start();

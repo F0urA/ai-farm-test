@@ -18,6 +18,7 @@ from aifarm.services.conversations import ConversationManager, ReplyFailed
 from aifarm.services.manager import CONFIG_FIELDS, AgentManager
 from aifarm.services.orchestrator import Orchestrator
 from aifarm.services.overview import snapshot
+from aifarm.services.panel_account import hash_password, password_configured, password_matches
 from aifarm.services.panel_records import PanelRecords
 from aifarm.services.skills import SkillManager
 from aifarm.storage.store import FarmStore
@@ -26,7 +27,8 @@ from aifarm.tools.sandbox import TOOL_CATALOG
 REQUESTS = Counter("aifarm_http_requests_total", "HTTP requests", ["method", "path", "status"])
 AGENTS = Gauge("aifarm_agents", "Agents by actual state", ["actual_state"])
 TASKS = Gauge("aifarm_tasks", "Tasks by status", ["status"])
-# One operator, the same shape as a fixed username on the sign-in form. The password is the API token.
+# One operator. Until a panel password is saved, sign-in accepts the API token.
+# After that, the form accepts only the panel password. API calls still use the token.
 PANEL_USERNAME = "operator"
 _PANEL_DIR = Path(__file__).resolve().parent.parent / "web"
 _PANEL_FILES = {
@@ -34,8 +36,10 @@ _PANEL_FILES = {
     "app.js": "text/javascript; charset=utf-8",
     "system.js": "text/javascript; charset=utf-8",
     "overview.js": "text/javascript; charset=utf-8",
+    "operate.js": "text/javascript; charset=utf-8",
 }
-_SYSTEM_PAGES = {"llm", "agents", "skills", "tools", "mcp"}
+_SYSTEM_PAGES = {"llm", "agents", "skills", "tools", "mcp", "logs", "settings"}
+_FUNCTION_PAGES = {"tasks", "findings"}
 
 
 class AgentCreate(BaseModel):
@@ -115,6 +119,20 @@ class PanelRecordWrite(BaseModel):
 class PanelRecordPatch(BaseModel):
     name: str | None = None
     body: dict | None = None
+
+
+class TaskOpen(BaseModel):
+    service_id: UUID
+    text: str
+
+
+class PasswordBody(BaseModel):
+    current_password: str
+    new_password: str
+
+
+class ProfileBody(BaseModel):
+    display_name: str
 
 
 class TaskCreate(BaseModel):
@@ -268,10 +286,10 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
 
     @app.post("/api/v1/session")
     def open_session(body: SessionBody):
-        """Panel sign-in. The username is fixed. The password is the API token, and it is not written to the audit."""
+        """Panel sign-in. The username is fixed. The password is not written to the audit."""
 
         username_ok = _matches(body.username.strip(), PANEL_USERNAME)
-        password_ok = _matches(body.password, settings.api_token)
+        password_ok = _password_ok(store, settings, body.password)
         if not username_ok or not password_ok:
             raise HTTPException(status_code=401, detail="Incorrect username or password")
         store.audit("operator", "session.open", "session", PANEL_USERNAME, {})
@@ -282,6 +300,17 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
     @app.get("/chat")
     @app.get("/chat/")
     def overview_page():
+        return FileResponse(
+            _PANEL_DIR / "index.html",
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/function/{section}")
+    @app.get("/function/{section}/")
+    def function_page(section: str):
+        if section not in _FUNCTION_PAGES:
+            raise HTTPException(status_code=404, detail="Unknown function page.")
         return FileResponse(
             _PANEL_DIR / "index.html",
             media_type="text/html; charset=utf-8",
@@ -463,6 +492,36 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
     @app.post("/api/v1/tasks", dependencies=[Depends(authorized)])
     def create_task(body: TaskCreate):
         return _dump(Orchestrator(store).submit(body.model_dump(mode="json")))
+
+    @app.post("/api/v1/tasks/open", dependencies=[Depends(authorized)])
+    def open_task(body: TaskOpen):
+        """Hand one operator card to the orchestrator. The card is stored in full."""
+
+        text = body.text.strip()
+        if not text or len(text) > 16000:
+            raise HTTPException(status_code=400, detail="task text must be 1..16000 characters")
+        service = store.get_service(body.service_id)
+        if service is None:
+            raise NotFound(str(body.service_id))
+        if not service.analysis_enabled:
+            raise PolicyDenied("analysis is disabled for this service")
+        from aifarm.models.profiles import ModelProfiles
+
+        profiles = ModelProfiles(settings)
+        call = profiles.dialogue_call()
+        if call is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Lead model is not configured. Use /model. No task was created.",
+            )
+        return Orchestrator(store).receive(
+            call,
+            [{"role": "user", "content": text}],
+            profiles,
+            operator_card=text,
+            service_name=service.name,
+            service_id=service.id,
+        )
 
     @app.get("/api/v1/tasks/{task_id}", dependencies=[Depends(authorized)])
     def get_task(task_id: UUID):
@@ -794,6 +853,30 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
     def decide(approval_id: UUID, body: ApprovalBody):
         return _dump(Orchestrator(store).decide(approval_id, body.decision))
 
+    @app.get("/api/v1/profile", dependencies=[Depends(authorized)])
+    def get_profile():
+        return {"display_name": _display_name(store)}
+
+    @app.put("/api/v1/profile", dependencies=[Depends(authorized)])
+    def put_profile(body: ProfileBody):
+        name = body.display_name.strip()
+        if not name or len(name) > 80:
+            raise HTTPException(status_code=400, detail="display name must be 1..80 characters")
+        store.set_flag("panel_profile", {"display_name": name})
+        store.audit("operator", "profile.save", "profile", PANEL_USERNAME, {"display_name": name})
+        return {"display_name": name}
+
+    @app.post("/api/v1/password", dependencies=[Depends(authorized)])
+    def change_password(body: PasswordBody):
+        if not _password_ok(store, settings, body.current_password):
+            raise HTTPException(status_code=401, detail="Incorrect password")
+        new = body.new_password
+        if len(new) < 8 or len(new) > 200:
+            raise HTTPException(status_code=400, detail="password must be 8..200 characters")
+        store.set_flag("panel_password", hash_password(new))
+        store.audit("operator", "profile.password", "profile", PANEL_USERNAME, {})
+        return {"updated": True}
+
     @app.get("/api/v1/audit", dependencies=[Depends(authorized)])
     def audit():
         rows = store.list_audit()
@@ -830,6 +913,33 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
         return {"kill_switch": False}
 
     return app
+
+
+def _password_row(store: FarmStore) -> dict | None:
+    getter = getattr(store, "get_flag", None)
+    if getter is None:
+        return None
+    raw = getter("panel_password")
+    if password_configured(raw):
+        return raw
+    return None
+
+
+def _password_ok(store: FarmStore, settings: Settings, password: str) -> bool:
+    stored = _password_row(store)
+    if stored is None:
+        return _matches(password, settings.api_token)
+    return password_matches(password, stored)
+
+
+def _display_name(store: FarmStore) -> str:
+    getter = getattr(store, "get_flag", None)
+    raw = getter("panel_profile") if getter else None
+    if isinstance(raw, dict):
+        name = str(raw.get("display_name") or "").strip()
+        if name:
+            return name[:80]
+    return PANEL_USERNAME
 
 
 def _matches(given: str, expected: str) -> bool:

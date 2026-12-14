@@ -146,6 +146,10 @@ function currentRoute() {
     "/system/skills": "skills",
     "/system/tools": "tools",
     "/system/mcp": "mcp",
+    "/function/tasks": "tasks",
+    "/function/findings": "findings",
+    "/system/logs": "logs",
+    "/system/settings": "settings",
   };
   if (routes[path]) return routes[path];
   const hash = (location.hash || "").replace(/^#/, "");
@@ -169,12 +173,19 @@ async function openPanel() {
   markNav();
   stopGrok();
   if (typeof stopOverview === "function") stopOverview();
+  if (typeof stopOperate === "function") stopOperate();
+  if (typeof closeSheet === "function") closeSheet();
+  if (typeof loadWho === "function") loadWho();
   if (currentRoute() !== "agents") agentScreen.mode = "list";
   if (currentRoute() !== "skills") skillScreen.mode = "list";
   const route = currentRoute();
   workspace.classList.toggle("chat-mode", route === "chat");
   if (route === "dashboard" && typeof renderDashboard === "function") return renderDashboard();
   if (route === "chat" && typeof renderChat === "function") return renderChat();
+  if (route === "tasks" && typeof renderTasks === "function") return renderTasks();
+  if (route === "findings" && typeof renderFindings === "function") return renderFindings();
+  if (route === "logs" && typeof renderLogs === "function") return renderLogs();
+  if (route === "settings" && typeof renderSettings === "function") return renderSettings();
   if (route === "llm" && window.__llmConnections) return renderLlm();
   if (typeof renderSystem === "function") return renderSystem(route);
   return renderLlm();

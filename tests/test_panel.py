@@ -35,17 +35,33 @@ def test_panel_login_serves_the_form_and_checks_the_token(tmp_path):
     assert 'href="/system/skills/"' in page.text
     assert 'href="/system/tools/"' in page.text
     assert 'href="/system/mcp/"' in page.text
+    assert 'href="/function/tasks/"' in page.text
+    assert 'href="/function/findings/"' in page.text
+    assert 'href="/system/logs/"' in page.text
+    assert 'href="/system/settings/"' in page.text
+    assert "aifarm.theme" in page.text
     assert password not in page.text
-    for section in ("llm", "agents", "skills", "tools", "mcp"):
+    for section in ("llm", "agents", "skills", "tools", "mcp", "logs", "settings"):
         routed = client.get(f"/system/{section}/")
         assert routed.status_code == 200
-        assert 'href="/system/mcp/"' in routed.text
+        assert 'href="/system/logs/"' in routed.text
+    for section in ("tasks", "findings"):
+        routed = client.get(f"/function/{section}/")
+        assert routed.status_code == 200
+        assert 'href="/function/tasks/"' in routed.text
+    assert client.get("/function/assets/").status_code == 404
     for page_path in ("/dashboard/", "/chat/", "/chat/?c="):
         opened = client.get(page_path)
         assert opened.status_code == 200
         assert 'href="/dashboard/"' in opened.text
     missing = client.get("/system/other/")
     assert missing.status_code == 404
+    operate = client.get("/panel/operate.js")
+    assert operate.status_code == 200
+    assert "Новая задача" in operate.text
+    assert "По задачам" in operate.text
+    assert "Смена пароля" in operate.text
+    assert "subprocess" not in operate.text
     overview = client.get("/panel/overview.js")
     assert overview.status_code == 200
     assert "Общее состояние" in overview.text

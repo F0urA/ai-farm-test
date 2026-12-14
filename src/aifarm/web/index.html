@@ -5,6 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <title>AI Farm</title>
+  <script>
+    (function () {
+      var mode = "light";
+      try { mode = localStorage.getItem("aifarm.theme") || "light"; } catch (e) {}
+      if (mode !== "dark" && mode !== "system") mode = "light";
+      var dark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.setAttribute("data-theme-mode", mode);
+      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    })();
+  </script>
   <link rel="stylesheet" href="/panel/app.css">
 </head>
 <body>
@@ -39,7 +49,7 @@
           <span>Пароль</span>
           <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Пароль оператора" autofocus>
         </label>
-        <p class="hint">Сейчас это значение <code>FARM_API_TOKEN</code>. Отдельных учётных записей ещё нет.</p>
+        <p class="hint">Пока свой пароль не сохранён в настройках, сюда вводится токен API. После смены пароля токен API остаётся прежним.</p>
 
         <label class="agree">
           <input id="agree-terms" type="checkbox">
@@ -69,12 +79,18 @@
         <p class="nav-label">Обзор</p>
         <a data-route="dashboard" href="/dashboard/">Дашборд</a>
         <a data-route="chat" href="/chat/">Чат</a>
+        <p class="nav-label">Задачи</p>
+        <a data-route="tasks" href="/function/tasks/">Задачи</a>
+        <a data-route="findings" href="/function/findings/">Находки</a>
         <p class="nav-label">AI & Tools</p>
         <a data-route="llm" href="/system/llm/">LLM</a>
         <a data-route="agents" href="/system/agents/">Агенты</a>
         <a data-route="skills" href="/system/skills/">Навыки</a>
         <a data-route="tools" href="/system/tools/">Инструменты</a>
         <a data-route="mcp" href="/system/mcp/">MCP</a>
+        <p class="nav-label">Администрирование</p>
+        <a data-route="logs" href="/system/logs/">Журнал</a>
+        <a data-route="settings" href="/system/settings/">Настройки</a>
       </nav>
       <div class="side-foot">
         <span id="who">operator</span>
@@ -102,7 +118,7 @@
         </section>
         <section>
           <h3>3. Вход</h3>
-          <p>Имя на форме фиксировано: operator. Пароль — токен API этой установки. Токен хранится в памяти вкладки и уходит на сервер как есть. Отдельных пользователей и ролей в этой версии нет.</p>
+          <p>Имя на форме фиксировано: operator. Пока в настройках не задан свой пароль, для входа подходит токен API этой установки. После сохранения нового пароля форма входа принимает только его. Токен API остаётся прежним: панель держит его в памяти вкладки и отправляет на сервер как есть. Отдельных пользователей и ролей в этой версии нет.</p>
         </section>
         <section>
           <h3>4. Ключи моделей</h3>
@@ -130,5 +146,6 @@
   <script src="/panel/app.js"></script>
   <script src="/panel/system.js"></script>
   <script src="/panel/overview.js"></script>
+  <script src="/panel/operate.js"></script>
 </body>
 </html>

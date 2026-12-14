@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from uuid import UUID, uuid4
 
-from aifarm.domain.errors import FarmError, NotFound
+from aifarm.domain.errors import Conflict, FarmError, NotFound
 from aifarm.storage.store import FarmStore
 
-RECORD_KINDS = {"llm_profile", "llm_setting", "mcp_server", "custom_tool"}
+RECORD_KINDS = {"llm_profile", "llm_setting", "mcp_server", "custom_tool", "task_template"}
+MAX_TEMPLATE_TEXT = 16000
 CUSTOM_TOOL_KINDS = {"shell", "command", "script", "http"}
 MCP_TRANSPORTS = {"stdio", "http"}
 
@@ -23,6 +24,7 @@ class PanelRecords:
     def create(self, kind: str, name: str, body: dict) -> dict:
         _kind(kind)
         cleaned_name, cleaned = _validate(kind, name, body, previous=None)
+        cleaned_name, cleaned = self._finish(kind, cleaned_name, cleaned, current_id=None)
         saved = self.store.insert_panel_record(uuid4(), kind, cleaned_name, cleaned)
         self.store.audit("operator", "panel.create", kind, str(saved["id"]), {"name": cleaned_name})
         return _public(saved)
@@ -38,6 +40,7 @@ class PanelRecords:
             if body.get("api_key", None) == "":
                 next_body.pop("api_key", None)
         cleaned_name, cleaned = _validate(current["kind"], next_name, next_body, previous=current["body"])
+        cleaned_name, cleaned = self._finish(current["kind"], cleaned_name, cleaned, current_id=record_id)
         saved = self.store.save_panel_record(record_id, cleaned_name, cleaned)
         self.store.audit("operator", "panel.update", current["kind"], str(record_id), {"name": cleaned_name})
         return _public(saved)
@@ -48,6 +51,13 @@ class PanelRecords:
             raise NotFound(str(record_id))
         self.store.delete_panel_record(record_id)
         self.store.audit("operator", "panel.delete", current["kind"], str(record_id), {})
+
+    def _finish(self, kind: str, name: str, body: dict, *, current_id: UUID | None) -> tuple[str, dict]:
+        if kind != "task_template":
+            return name, body
+        cleaned = _task_template_body(self.store, body)
+        _unique_template_name(self.store, name, current_id)
+        return name, cleaned
 
 
 def _kind(kind: str) -> None:
@@ -76,6 +86,32 @@ def _validate(kind: str, name: str, body: dict, previous: dict | None) -> tuple[
     if "api_key" in cleaned and not cleaned.get("api_key") and previous and previous.get("api_key"):
         cleaned["api_key"] = previous["api_key"]
     return cleaned_name, cleaned
+
+
+def _task_template_body(store: FarmStore, body: dict) -> dict:
+    text = body.get("text")
+    if not isinstance(text, str):
+        raise FarmError("task text must be 1..16000 characters")
+    text = text.strip()
+    if not text or len(text) > MAX_TEMPLATE_TEXT:
+        raise FarmError("task text must be 1..16000 characters")
+    try:
+        service_id = UUID(str(body.get("service_id") or "").strip())
+    except ValueError:
+        raise FarmError("unknown service") from None
+    service = store.get_service(service_id)
+    if service is None:
+        raise FarmError("unknown service")
+    return {"service_id": str(service.id), "text": text}
+
+
+def _unique_template_name(store: FarmStore, name: str, current_id: UUID | None) -> None:
+    folded = name.casefold()
+    for row in store.list_panel_records("task_template"):
+        if current_id is not None and str(row["id"]) == str(current_id):
+            continue
+        if str(row["name"]).casefold() == folded:
+            raise Conflict("template name already exists")
 
 
 def _public(row: dict) -> dict:
