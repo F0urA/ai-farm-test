@@ -223,3 +223,29 @@ CREATE TABLE IF NOT EXISTS panel_records (
 
 CREATE UNIQUE INDEX IF NOT EXISTS panel_records_setting_uq ON panel_records (kind, name)
     WHERE kind = 'llm_setting';
+
+CREATE TABLE IF NOT EXISTS conversations (
+    id UUID PRIMARY KEY,
+    agent_id UUID NOT NULL REFERENCES agents(id),
+    title TEXT NOT NULL DEFAULT '',
+    pinned_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS conversations_updated_idx ON conversations (updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS conversation_messages (
+    id UUID PRIMARY KEY,
+    conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT conversation_messages_role_chk CHECK (role IN ('user', 'assistant'))
+);
+
+CREATE INDEX IF NOT EXISTS conversation_messages_conv_idx
+    ON conversation_messages (conversation_id, created_at);

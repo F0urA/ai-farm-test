@@ -101,7 +101,8 @@ class FarmStore:
         with self.tx() as conn:
             conn.execute(
                 """
-                TRUNCATE budget_ledger, audit_events, approvals, artifacts, patches,
+                TRUNCATE conversation_messages, conversations,
+                         budget_ledger, audit_events, approvals, artifacts, patches,
                          findings, task_dependencies, tasks, agent_config_versions,
                          agent_skills, agents, skills, panel_records, services, farm_profiles, control_flags
                 RESTART IDENTITY CASCADE
@@ -1079,6 +1080,247 @@ class FarmStore:
         if row is None:
             raise NotFound(str(record_id))
 
+    def overview(self, days: int = 30) -> dict:
+        """Operator totals for the dashboard. Traffic is not collected here."""
+
+        if days not in {7, 30, 90, 180, 365}:
+            days = 30
+        with self.tx() as conn:
+            task_counts = conn.execute("SELECT status, count(*) AS n FROM tasks GROUP BY status").fetchall()
+            tasks = conn.execute(
+                """
+                SELECT id, task_type, status, error, prompt_tokens, completion_tokens,
+                       assigned_agent_id, created_at, updated_at
+                FROM tasks
+                ORDER BY updated_at DESC
+                LIMIT 12
+                """
+            ).fetchall()
+            finding_counts = conn.execute(
+                """
+                SELECT lower(severity) AS severity, count(*) AS n
+                FROM findings
+                WHERE status = 'confirmed'
+                GROUP BY lower(severity)
+                """
+            ).fetchall()
+            findings = conn.execute(
+                """
+                SELECT id, severity, location, root_cause, created_at
+                FROM findings
+                WHERE status = 'confirmed'
+                ORDER BY created_at DESC
+                LIMIT 8
+                """
+            ).fetchall()
+            services = conn.execute("SELECT id, name, stack FROM services ORDER BY name").fetchall()
+            by_model = conn.execute(
+                """
+                SELECT model,
+                       COALESCE(sum(prompt_tokens), 0) AS prompt_tokens,
+                       COALESCE(sum(completion_tokens), 0) AS completion_tokens,
+                       count(*) AS calls
+                FROM budget_ledger
+                GROUP BY model
+                ORDER BY model
+                """
+            ).fetchall()
+            series = conn.execute(
+                """
+                SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+                       model,
+                       COALESCE(sum(prompt_tokens), 0) AS prompt_tokens,
+                       COALESCE(sum(completion_tokens), 0) AS completion_tokens
+                FROM budget_ledger
+                WHERE created_at >= now() - make_interval(days => %s)
+                GROUP BY 1, 2
+                ORDER BY 1, 2
+                """,
+                (days,),
+            ).fetchall()
+            activity = conn.execute(
+                """
+                SELECT id, actor, action, entity_type, entity_id, created_at
+                FROM audit_events
+                ORDER BY created_at DESC
+                LIMIT 30
+                """
+            ).fetchall()
+            pending = conn.execute(
+                "SELECT count(*) AS n FROM approvals WHERE status = 'pending'"
+            ).fetchone()
+        counts = {row["status"]: int(row["n"]) for row in task_counts}
+        severities = {row["severity"]: int(row["n"]) for row in finding_counts}
+        return {
+            "days": days,
+            "tasks": {
+                "total": sum(counts.values()),
+                "running": counts.get("running", 0) + counts.get("claimed", 0),
+                "paused": counts.get("paused", 0),
+                "succeeded": counts.get("succeeded", 0),
+                "by_status": counts,
+                "recent": [_task_brief(row) for row in tasks],
+            },
+            "findings": {
+                "confirmed": sum(severities.values()),
+                "critical": severities.get("critical", 0),
+                "high": severities.get("high", 0),
+                "medium": severities.get("medium", 0),
+                "low": severities.get("low", 0),
+                "recent": [_finding_brief(row) for row in findings],
+            },
+            "services": {
+                "count": len(services),
+                "items": [
+                    {"id": str(row["id"]), "name": row["name"], "stack": row["stack"] or ""}
+                    for row in services
+                ],
+            },
+            "tokens": {
+                "prompt": sum(int(row["prompt_tokens"]) for row in by_model),
+                "completion": sum(int(row["completion_tokens"]) for row in by_model),
+                "by_model": [
+                    {
+                        "model": row["model"],
+                        "prompt_tokens": int(row["prompt_tokens"]),
+                        "completion_tokens": int(row["completion_tokens"]),
+                        "calls": int(row["calls"]),
+                    }
+                    for row in by_model
+                ],
+                "series": [
+                    {
+                        "day": row["day"],
+                        "model": row["model"],
+                        "prompt_tokens": int(row["prompt_tokens"]),
+                        "completion_tokens": int(row["completion_tokens"]),
+                    }
+                    for row in series
+                ],
+            },
+            "activity": [
+                {
+                    "id": str(row["id"]),
+                    "actor": row["actor"],
+                    "action": row["action"],
+                    "entity_type": row["entity_type"],
+                    "entity_id": row["entity_id"],
+                    "created_at": row["created_at"],
+                }
+                for row in activity
+            ],
+            "pending_approvals": int(pending["n"] if pending else 0),
+        }
+
+    def list_conversations(self) -> list[dict]:
+        with self.tx() as conn:
+            rows = conn.execute(
+                _CONVERSATION_SQL + " ORDER BY c.pinned_at IS NULL, c.pinned_at DESC, c.updated_at DESC"
+            ).fetchall()
+        return [_conversation(row) for row in rows]
+
+    def get_conversation(self, conversation_id: UUID) -> dict | None:
+        with self.tx() as conn:
+            row = conn.execute(_CONVERSATION_SQL + " WHERE c.id = %s", (conversation_id,)).fetchone()
+        return _conversation(row) if row else None
+
+    def insert_conversation(self, conversation_id: UUID, agent_id: UUID, title: str) -> dict:
+        with self.tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO conversations (id, agent_id, title)
+                VALUES (%s, %s, %s)
+                """,
+                (conversation_id, agent_id, title),
+            )
+        saved = self.get_conversation(conversation_id)
+        if saved is None:
+            raise NotFound(str(conversation_id))
+        return saved
+
+    def save_conversation(
+        self,
+        conversation_id: UUID,
+        *,
+        title: str | None = None,
+        pinned: bool | None = None,
+    ) -> dict:
+        current = self.get_conversation(conversation_id)
+        if current is None:
+            raise NotFound(str(conversation_id))
+        new_title = current["title"] if title is None else title
+        with self.tx() as conn:
+            conn.execute(
+                """
+                UPDATE conversations
+                SET title = %s,
+                    pinned_at = CASE
+                        WHEN %s::boolean IS NULL THEN pinned_at
+                        WHEN %s::boolean THEN COALESCE(pinned_at, now())
+                        ELSE NULL
+                    END
+                WHERE id = %s
+                """,
+                (new_title, pinned, pinned, conversation_id),
+            )
+        saved = self.get_conversation(conversation_id)
+        if saved is None:
+            raise NotFound(str(conversation_id))
+        return saved
+
+    def delete_conversation(self, conversation_id: UUID) -> None:
+        with self.tx() as conn:
+            row = conn.execute(
+                "DELETE FROM conversations WHERE id = %s RETURNING id",
+                (conversation_id,),
+            ).fetchone()
+        if row is None:
+            raise NotFound(str(conversation_id))
+
+    def list_messages(self, conversation_id: UUID) -> list[dict]:
+        if self.get_conversation(conversation_id) is None:
+            raise NotFound(str(conversation_id))
+        with self.tx() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM conversation_messages
+                WHERE conversation_id = %s
+                ORDER BY created_at, id
+                """,
+                (conversation_id,),
+            ).fetchall()
+        return [_message(row) for row in rows]
+
+    def insert_message(
+        self,
+        conversation_id: UUID,
+        *,
+        role: str,
+        content: str,
+        model: str = "",
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+    ) -> dict:
+        message_id = uuid4()
+        with self.tx() as conn:
+            parent = conn.execute("SELECT id FROM conversations WHERE id = %s", (conversation_id,)).fetchone()
+            if parent is None:
+                raise NotFound(str(conversation_id))
+            row = conn.execute(
+                """
+                INSERT INTO conversation_messages (
+                    id, conversation_id, role, content, model, prompt_tokens, completion_tokens
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                RETURNING *
+                """,
+                (message_id, conversation_id, role, content, model, prompt_tokens, completion_tokens),
+            ).fetchone()
+            conn.execute(
+                "UPDATE conversations SET updated_at = now() WHERE id = %s",
+                (conversation_id,),
+            )
+        return _message(row)
+
     def get_profile(self, name: str) -> dict | None:
         with self.tx() as conn:
             row = conn.execute("SELECT body FROM farm_profiles WHERE name = %s", (name,)).fetchone()
@@ -1209,3 +1451,71 @@ def _patch(row: dict) -> Patch:
 
 def _approval(row: dict) -> Approval:
     return Approval.model_validate(dict(row))
+
+
+_CONVERSATION_SQL = """
+SELECT c.id, c.agent_id, c.title, c.pinned_at, c.created_at, c.updated_at,
+       a.name AS agent_name, a.type_key AS agent_key,
+       COALESCE((
+           SELECT left(m.content, 180)
+           FROM conversation_messages m
+           WHERE m.conversation_id = c.id
+           ORDER BY m.created_at DESC, m.id DESC
+           LIMIT 1
+       ), '') AS preview
+FROM conversations c
+JOIN agents a ON a.id = c.agent_id
+"""
+
+
+def _task_brief(row: dict) -> dict:
+    error = row["error"] or ""
+    return {
+        "id": str(row["id"]),
+        "task_type": row["task_type"],
+        "status": row["status"],
+        "error": error[:300],
+        "prompt_tokens": int(row["prompt_tokens"] or 0),
+        "completion_tokens": int(row["completion_tokens"] or 0),
+        "assigned_agent_id": None if row["assigned_agent_id"] is None else str(row["assigned_agent_id"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _finding_brief(row: dict) -> dict:
+    return {
+        "id": str(row["id"]),
+        "severity": row["severity"],
+        "location": row["location"],
+        "root_cause": row["root_cause"],
+        "created_at": row["created_at"],
+    }
+
+
+def _conversation(row: dict) -> dict:
+    return {
+        "id": row["id"],
+        "agent_id": row["agent_id"],
+        "agent_name": row["agent_name"],
+        "agent_key": row["agent_key"],
+        "title": row["title"] or "",
+        "pinned": row["pinned_at"] is not None,
+        "pinned_at": row["pinned_at"],
+        "preview": row["preview"] or "",
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def _message(row: dict) -> dict:
+    return {
+        "id": row["id"],
+        "conversation_id": row["conversation_id"],
+        "role": row["role"],
+        "content": row["content"],
+        "model": row["model"] or "",
+        "prompt_tokens": int(row["prompt_tokens"] or 0),
+        "completion_tokens": int(row["completion_tokens"] or 0),
+        "created_at": row["created_at"],
+    }

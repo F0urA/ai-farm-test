@@ -900,5 +900,3 @@ function checkLine(id, label, checked) {
     el("span", {}, [label]),
   ]);
 }
-
-start();

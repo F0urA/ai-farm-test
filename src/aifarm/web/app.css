@@ -215,6 +215,46 @@ fieldset.card legend { font-weight: 650; padding: 0 4px; }
 .checks label { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 1.4; }
 .checks input { margin-top: 3px; }
 
+.stat-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.stat-value { margin: 4px 0 0; font-size: 28px; font-weight: 700; letter-spacing: -0.03em; }
+.stat-value small { font-size: 13px; font-weight: 500; color: var(--muted); }
+.sev { font-size: 12px; margin-right: 8px; }
+.sev.critical { color: #9d2c2c; }
+.sev.high { color: #c2410c; }
+.sev.medium { color: var(--warn); }
+.sev.low { color: var(--muted); }
+.meter { display: flex; flex-direction: column; gap: 4px; }
+.meter-track { height: 8px; border-radius: 99px; background: #efe9dc; overflow: hidden; }
+.meter-track span { display: block; height: 100%; }
+.day-bars { display: flex; align-items: flex-end; gap: 4px; min-height: 92px; overflow-x: auto; }
+.day-bar { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 28px; }
+.day-bar span { display: block; width: 16px; border-radius: 5px 5px 2px 2px; background: #7d9a32; min-height: 2px; }
+.day-bar small { color: var(--muted); font-size: 10px; }
+.feed { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.feed li { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.workspace.chat-mode { height: 100dvh; padding: 12px; }
+.chat-layout { height: 100%; min-height: 0; display: grid; grid-template-columns: 280px 1fr; gap: 12px; }
+.chat-rail, .chat-main { background: var(--card); border: 1px solid var(--line); border-radius: 16px; min-height: 0; }
+.chat-rail { overflow: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.chat-group { display: flex; flex-direction: column; gap: 4px; }
+.chat-group > button { display: flex; width: 100%; gap: 6px; align-items: center; background: transparent; border: 0; padding: 6px; text-align: left; font-weight: 650; cursor: pointer; }
+.chat-row { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 10px; padding: 8px; cursor: pointer; }
+.chat-row.current { background: var(--lime-2); }
+.chat-row small, .chat-tools { color: var(--muted); font-size: 12px; }
+.chat-tools { display: flex; gap: 6px; }
+.chat-tools button { background: transparent; border: 0; padding: 0; color: var(--muted); cursor: pointer; font-size: 12px; }
+.live-pill { color: #1d4f86; font-size: 11px; font-weight: 650; }
+.chat-main { display: flex; flex-direction: column; }
+.chat-head { border: 0; border-bottom: 1px solid var(--line); border-radius: 16px 16px 0 0; }
+.transcript { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.bubble { max-width: min(68ch, 90%); border-radius: 14px; padding: 10px 12px; white-space: pre-wrap; line-height: 1.45; }
+.bubble.user { align-self: flex-end; background: var(--lime-2); }
+.bubble.assistant { align-self: flex-start; background: #fff; border: 1px solid var(--line); }
+.bubble small { display: block; color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+.composer { border-top: 1px solid var(--line); padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.composer .actions { align-items: center; }
+.composer textarea { width: 100%; min-height: 72px; resize: vertical; border: 1px solid var(--line); border-radius: 12px; padding: 10px; background: #fff; }
+
 @media (min-width: 960px) {
   .brand { display: flex; }
 }
@@ -223,6 +263,10 @@ fieldset.card legend { font-weight: 650; padding: 0 4px; }
   .side { gap: 12px; }
   .side-note { display: none; }
   .split { grid-template-columns: 1fr; }
+  .stat-grid { grid-template-columns: 1fr 1fr; }
+  .chat-layout { grid-template-columns: 1fr; }
+  .chat-rail { max-height: 240px; }
   .workspace { padding: 18px 14px 36px; }
+  .workspace.chat-mode { height: auto; }
   .terms footer { flex-direction: column; align-items: stretch; }
 }

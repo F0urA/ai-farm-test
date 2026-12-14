@@ -28,6 +28,8 @@ def test_panel_login_serves_the_form_and_checks_the_token(tmp_path):
     assert 'value="operator"' in page.text
     assert 'id="password"' in page.text
     assert 'id="agree-terms"' in page.text
+    assert 'href="/dashboard/"' in page.text
+    assert 'href="/chat/"' in page.text
     assert 'href="/system/llm/"' in page.text
     assert 'href="/system/agents/"' in page.text
     assert 'href="/system/skills/"' in page.text
@@ -38,8 +40,22 @@ def test_panel_login_serves_the_form_and_checks_the_token(tmp_path):
         routed = client.get(f"/system/{section}/")
         assert routed.status_code == 200
         assert 'href="/system/mcp/"' in routed.text
+    for page_path in ("/dashboard/", "/chat/", "/chat/?c="):
+        opened = client.get(page_path)
+        assert opened.status_code == 200
+        assert 'href="/dashboard/"' in opened.text
     missing = client.get("/system/other/")
     assert missing.status_code == 404
+    overview = client.get("/panel/overview.js")
+    assert overview.status_code == 200
+    assert "Общее состояние" in overview.text
+    assert "Запись трафика не подключена." in overview.text
+    assert "Новый диалог" in overview.text
+    assert "subprocess" not in overview.text
+    denied = client.get("/api/v1/overview")
+    assert denied.status_code == 401
+    denied_chat = client.post("/api/v1/conversations", json={"agent_id": "00000000-0000-0000-0000-000000000000"})
+    assert denied_chat.status_code == 401
     script = client.get("/panel/system.js")
     assert script.status_code == 200
     assert "Профили моделей" in script.text

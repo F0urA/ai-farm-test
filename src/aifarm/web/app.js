@@ -136,8 +136,11 @@ function syncTerms() {
 }
 
 function currentRoute() {
-  const path = location.pathname.replace(/\/$/, "");
+  const path = location.pathname.replace(/\/$/, "") || "/";
   const routes = {
+    "/": "dashboard",
+    "/dashboard": "dashboard",
+    "/chat": "chat",
     "/system/llm": "llm",
     "/system/agents": "agents",
     "/system/skills": "skills",
@@ -146,8 +149,9 @@ function currentRoute() {
   };
   if (routes[path]) return routes[path];
   const hash = (location.hash || "").replace(/^#/, "");
+  if (routes["/" + hash] && hash !== "") return hash === "system" ? "llm" : hash;
   if (hash === "agents" || hash === "skills" || hash === "tools" || hash === "mcp" || hash === "llm") return hash;
-  return "llm";
+  return "dashboard";
 }
 
 function markNav() {
@@ -164,9 +168,13 @@ async function openPanel() {
   showApp();
   markNav();
   stopGrok();
+  if (typeof stopOverview === "function") stopOverview();
   if (currentRoute() !== "agents") agentScreen.mode = "list";
   if (currentRoute() !== "skills") skillScreen.mode = "list";
   const route = currentRoute();
+  workspace.classList.toggle("chat-mode", route === "chat");
+  if (route === "dashboard" && typeof renderDashboard === "function") return renderDashboard();
+  if (route === "chat" && typeof renderChat === "function") return renderChat();
   if (route === "llm" && window.__llmConnections) return renderLlm();
   if (typeof renderSystem === "function") return renderSystem(route);
   return renderLlm();

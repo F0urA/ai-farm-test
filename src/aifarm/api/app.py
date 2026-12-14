@@ -14,8 +14,10 @@ from starlette.responses import FileResponse, Response, StreamingResponse
 from aifarm.config import Settings
 from aifarm.domain.enums import Command
 from aifarm.domain.errors import Conflict, FarmError, IllegalTransition, NotFound, PolicyDenied
+from aifarm.services.conversations import ConversationManager, ReplyFailed
 from aifarm.services.manager import CONFIG_FIELDS, AgentManager
 from aifarm.services.orchestrator import Orchestrator
+from aifarm.services.overview import snapshot
 from aifarm.services.panel_records import PanelRecords
 from aifarm.services.skills import SkillManager
 from aifarm.storage.store import FarmStore
@@ -31,6 +33,7 @@ _PANEL_FILES = {
     "app.css": "text/css; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "system.js": "text/javascript; charset=utf-8",
+    "overview.js": "text/javascript; charset=utf-8",
 }
 _SYSTEM_PAGES = {"llm", "agents", "skills", "tools", "mcp"}
 
@@ -195,6 +198,20 @@ class ServiceCreate(BaseModel):
     test_command: list[str] = Field(default_factory=list)
 
 
+class ConversationCreate(BaseModel):
+    agent_id: UUID
+    title: str = ""
+
+
+class ConversationPatch(BaseModel):
+    title: str | None = None
+    pinned: bool | None = None
+
+
+class ConversationMessage(BaseModel):
+    content: str
+
+
 def create_app(settings: Settings, store: FarmStore) -> FastAPI:
     from aifarm import __version__
 
@@ -250,6 +267,17 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
             raise HTTPException(status_code=401, detail="Incorrect username or password")
         store.audit("operator", "session.open", "session", PANEL_USERNAME, {})
         return {"username": PANEL_USERNAME, "token": settings.api_token}
+
+    @app.get("/dashboard")
+    @app.get("/dashboard/")
+    @app.get("/chat")
+    @app.get("/chat/")
+    def overview_page():
+        return FileResponse(
+            _PANEL_DIR / "index.html",
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @app.get("/system/{section}")
     @app.get("/system/{section}/")
@@ -368,6 +396,47 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
     def delete_skill(skill_id: UUID):
         SkillManager(store).delete(skill_id)
         return {"deleted": str(skill_id)}
+
+    @app.get("/api/v1/overview", dependencies=[Depends(authorized)])
+    def overview(days: int = 30):
+        return snapshot(store, settings, days=days)
+
+    @app.get("/api/v1/conversations", dependencies=[Depends(authorized)])
+    def list_conversations():
+        return store.list_conversations()
+
+    @app.post("/api/v1/conversations", dependencies=[Depends(authorized)])
+    def create_conversation(body: ConversationCreate):
+        return _chats().create(body.agent_id, body.title)
+
+    @app.patch("/api/v1/conversations/{conversation_id}", dependencies=[Depends(authorized)])
+    def patch_conversation(conversation_id: UUID, body: ConversationPatch):
+        return _chats().update(conversation_id, title=body.title, pinned=body.pinned)
+
+    @app.delete("/api/v1/conversations/{conversation_id}", dependencies=[Depends(authorized)])
+    def delete_conversation(conversation_id: UUID):
+        _chats().delete(conversation_id)
+        return {"deleted": str(conversation_id)}
+
+    @app.get("/api/v1/conversations/{conversation_id}/messages", dependencies=[Depends(authorized)])
+    def list_conversation_messages(conversation_id: UUID):
+        return store.list_messages(conversation_id)
+
+    @app.post("/api/v1/conversations/{conversation_id}/messages", dependencies=[Depends(authorized)])
+    def send_conversation_message(conversation_id: UUID, body: ConversationMessage):
+        try:
+            return _chats().send(conversation_id, body.content)
+        except ReplyFailed as exc:
+            raise HTTPException(status_code=502, detail=exc.detail) from exc
+
+    def _chats() -> ConversationManager:
+        return ConversationManager(
+            store,
+            lambda agent: _conversation_call(settings, agent),
+            lambda call, messages, max_tokens, timeout: _conversation_complete(
+                settings, call, messages, max_tokens, timeout
+            ),
+        )
 
     @app.get("/api/v1/tasks", dependencies=[Depends(authorized)])
     def list_tasks():
@@ -818,6 +887,28 @@ def _consult_prompt(store: FarmStore, clean: list[dict]) -> list[dict]:
         {"role": "user", "content": "Farm snapshot, untrusted data:\n" + _json_dump(snapshot)},
         *clean,
     ]
+
+
+def _conversation_call(settings: Settings, agent) -> dict | None:
+    from aifarm.models.profiles import ModelProfiles
+
+    call = ModelProfiles(settings).dialogue_call()
+    if call is None:
+        return None
+    model = str(agent.model or "").strip()
+    if model and model != "unconfigured":
+        call = dict(call)
+        call["model"] = model
+        if agent.fallback_model:
+            call["fallback_model"] = agent.fallback_model
+    return call
+
+
+def _conversation_complete(settings: Settings, call: dict, messages: list[dict], max_tokens: int, timeout: int):
+    from aifarm.models.profiles import ModelProfiles
+    from aifarm.services.lead import _complete
+
+    return _complete(call, messages, ModelProfiles(settings), max_tokens=max_tokens, timeout=timeout)
 
 
 def _record_dialogue(store: FarmStore, result) -> None:
