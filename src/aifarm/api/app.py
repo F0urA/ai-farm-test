@@ -877,6 +877,16 @@ def create_app(settings: Settings, store: FarmStore) -> FastAPI:
         store.audit("operator", "profile.password", "profile", PANEL_USERNAME, {})
         return {"updated": True}
 
+    @app.get("/api/v1/logs", dependencies=[Depends(authorized)])
+    def logs(limit: int = 1000):
+        """Runtime lines, oldest first within the newest window. This is the live journal."""
+
+        size = min(max(int(limit), 1), 2000)
+        rows = store.list_logs(size)
+        for row in rows:
+            row["id"] = str(row["id"])
+        return rows
+
     @app.get("/api/v1/audit", dependencies=[Depends(authorized)])
     def audit():
         rows = store.list_audit()

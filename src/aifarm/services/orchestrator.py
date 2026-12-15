@@ -13,6 +13,7 @@ from aifarm.domain.enums import Autonomy, FindingStatus, PatchStatus, TaskStatus
 from aifarm.domain.errors import Conflict, NotFound, PolicyDenied
 from aifarm.domain.schemas import Approval, Finding, Patch, Task
 from aifarm.services.assignment import TASK_FLAG, allowed_connection_ids, pick_connection
+from aifarm.services.farmlog import note
 from aifarm.services.followups import research_followup, validation_followup
 from aifarm.storage.store import FarmStore
 
@@ -79,6 +80,7 @@ class Orchestrator:
         }
         items = proposal["items"]
         if not items:
+            note(self.store, "info", "orchestrator", "lead returned no assignments")
             return {**base, "assignments": [], "task_id": None}
 
         brief = _operator_brief(model_messages)
@@ -93,6 +95,7 @@ class Orchestrator:
         try:
             parent = self.submit(parent_fields, actor="orchestrator")
         except (PolicyDenied, Conflict, NotFound) as exc:
+            note(self.store, "warn", "orchestrator", f"task was not opened: {exc}")
             return {
                 **base,
                 "assignments": [{"ok": False, "error": str(exc)} for _ in items],
@@ -215,15 +218,19 @@ class Orchestrator:
     ) -> dict:
         from aifarm.services.lead import ALLOWED_TASK_TYPES
 
+        def reject(error: str) -> dict:
+            note(self.store, "warn", "orchestrator", error)
+            return {"ok": False, "error": error}
+
         task_type = str(item.get("task_type") or "")
         if task_type not in ALLOWED_TASK_TYPES:
-            return {"ok": False, "error": f"task type {task_type or '(empty)'} is not allowed"}
+            return reject(f"task type {task_type or '(empty)'} is not allowed")
         asked = str(item.get("service") or "")
         service = self.store.get_service_by_name(asked)
         if service is None:
-            return {"ok": False, "error": f"unknown service {asked or '(empty)'}"}
+            return reject(f"unknown service {asked or '(empty)'}")
         if service_name is not None and service.name != service_name:
-            return {"ok": False, "error": f"service must be {service_name}"}
+            return reject(f"service must be {service_name}")
         agent = None
         agent_name = str(item.get("agent") or "")
         if agent_name:
@@ -232,18 +239,18 @@ class Orchestrator:
                 None,
             )
             if agent is None:
-                return {"ok": False, "error": f"unknown agent {agent_name}"}
+                return reject(f"unknown agent {agent_name}")
             if agent.desired_state.value == "DISABLED":
-                return {"ok": False, "error": f"{agent_name} is disabled"}
+                return reject(f"{agent_name} is disabled")
             if task_type not in agent.accepted_task_types:
-                return {"ok": False, "error": f"{agent_name} does not accept {task_type}"}
+                return reject(f"{agent_name} does not accept {task_type}")
         instruction = str(item.get("instruction") or "")
         connection_id, connection_error = pick_connection(
             allowed_connection_ids(self.store),
             str(item.get("connection_id") or ""),
         )
         if connection_error:
-            return {"ok": False, "error": connection_error}
+            return reject(connection_error)
         if operator_card is not None:
             operator_prompt = operator_card
         else:
@@ -273,13 +280,20 @@ class Orchestrator:
                     self.cancel(task.id)
                 except (PolicyDenied, Conflict, NotFound):
                     pass
-            return {"ok": False, "error": str(exc)}
+            return reject(str(exc))
+        who = agent.name if agent else ""
+        note(
+            self.store,
+            "info",
+            "orchestrator",
+            f"task {_short(task.id)}: assigned {task_type} on {service.name}" + (f" to {who}" if who else ""),
+        )
         return {
             "ok": True,
             "task_id": str(task.id),
             "task_type": task_type,
             "service": service.name,
-            "agent": agent.name if agent else "",
+            "agent": who,
         }
 
     def _task(self, task_id: UUID) -> Task:
@@ -359,6 +373,10 @@ def _operator_brief(messages: list[dict]) -> str:
         if item.get("role") == "user":
             return str(item.get("content") or "")[:2000]
     return ""
+
+
+def _short(value) -> str:
+    return str(value).split("-", 1)[0]
 
 
 def _uuid(value) -> UUID | None:

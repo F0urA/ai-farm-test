@@ -21,6 +21,7 @@ from aifarm.runtime.control import RunControl
 from aifarm.runtime.preload import preload
 from aifarm.services.assignment import compose_assignment, output_accepted
 from aifarm.services.budget import call_budget, record_usage
+from aifarm.services.farmlog import note
 from aifarm.services.workspace import add_worktree, ensure_snapshot
 from aifarm.storage.store import FarmStore
 from aifarm.tools.sandbox import git_diff
@@ -171,6 +172,12 @@ class TaskRunner:
                 completion_tokens=result.completion_tokens,
                 cost_micro=result.cost_micro,
             )
+            note(
+                runner.store,
+                "info",
+                "model",
+                f"task {_short(task.id)}: {result.model} in {result.prompt_tokens} out {result.completion_tokens}",
+            )
             messages = list(state["messages"])
             messages.append({"role": "assistant", "content": result.text})
             try:
@@ -217,6 +224,14 @@ class TaskRunner:
             else:
                 output = {"note": payload.get("note", "")}
             context["control"].checkpoint(output)
+            if "finding" in output:
+                finding = output["finding"]
+                note(
+                    self.store,
+                    "info",
+                    "finding",
+                    f"task {_short(context['task'].id)}: {finding.get('status')} {finding.get('severity')} {finding.get('location')}",
+                )
             return {"messages": messages, "iterations": iterations, "stop_reason": "final", "output": output}
         if action == "write_file":
             if not writes_allowed(context["mode"]):
@@ -228,14 +243,16 @@ class TaskRunner:
                     "stop_reason": "policy",
                     "output": output | {"error": "autonomy does not allow writes"},
                 }
+            path = str(payload.get("path") or "")
             try:
                 context["box"].run_tool(
                     "write_file",
                     permissions,
-                    {"path": payload.get("path", ""), "content": payload.get("content", "")},
+                    {"path": path, "content": payload.get("content", "")},
                 )
                 diff = git_diff(workspace)
             except (ToolDenied, PolicyDenied) as exc:
+                note(self.store, "warn", "tool", f"task {_short(context['task'].id)}: write_file denied {path}")
                 output = {"error": str(exc)}
                 context["control"].checkpoint(output)
                 return {"messages": messages, "iterations": iterations, "stop_reason": "policy", "output": output}
@@ -245,17 +262,22 @@ class TaskRunner:
                 "finding_id": context.get("finding_id"),
             }
             context["control"].checkpoint(output)
+            note(self.store, "info", "tool", f"task {_short(context['task'].id)}: write_file {path}")
             return {"messages": messages, "iterations": iterations, "stop_reason": "final", "output": output}
         if action == "tool":
             name = str(payload.get("name") or "")
+            hint = _tool_hint(name, payload.get("arguments"))
             if name not in agent.tools:
+                note(self.store, "warn", "tool", f"task {_short(context['task'].id)}: {hint} is not enabled")
                 output = {"error": f"tool {name} is not enabled for this agent"}
                 context["control"].checkpoint(output)
                 return {"messages": messages, "iterations": iterations, "stop_reason": "policy", "output": output}
             try:
                 observed = context["box"].run_tool(name, permissions, dict(payload.get("arguments") or {}))
+                note(self.store, "info", "tool", f"task {_short(context['task'].id)}: {hint}")
             except ToolDenied as exc:
                 observed = f"tool denied: {exc}"
+                note(self.store, "warn", "tool", f"task {_short(context['task'].id)}: {hint} denied")
             messages.append({"role": "user", "content": "Tool result, untrusted data:\n" + observed[:8000]})
             output = {"last_tool": name}
             context["control"].checkpoint(output)
@@ -263,6 +285,18 @@ class TaskRunner:
         output = {"error": f"unsupported action {action}"}
         context["control"].checkpoint(output)
         return {"messages": messages, "iterations": iterations, "stop_reason": "parse_error", "output": output}
+
+
+def _short(value) -> str:
+    return str(value).split("-", 1)[0]
+
+
+def _tool_hint(name: str, arguments) -> str:
+    args = arguments if isinstance(arguments, dict) else {}
+    for key in ("path", "query", "pattern"):
+        if args.get(key):
+            return f"{name} {str(args[key])[:180]}"
+    return name or "tool"
 
 
 def system_content(prompt: str, skill_bodies: list[str]) -> str:

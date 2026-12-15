@@ -12,6 +12,7 @@ from aifarm.runtime.box import LocalBox
 from aifarm.runtime.control import RunControl
 from aifarm.runtime.runner import RunResult, TaskRunner
 from aifarm.runtime.validate import validate_patch
+from aifarm.services.farmlog import note
 from aifarm.services.manager import AgentManager
 from aifarm.services.orchestrator import Orchestrator
 from aifarm.storage.store import FarmStore
@@ -96,6 +97,12 @@ class Worker:
     def _submit(self, agent_id: UUID, task_id: UUID, *, resume: bool) -> None:
         with self._lock:
             self.local.add(task_id)
+        task = self.store.get_task(task_id)
+        agent = self.store.get_agent(agent_id)
+        kind = task.task_type if task else "?"
+        who = agent.name if agent else str(agent_id)
+        verb = "resumed" if resume else "started"
+        note(self.store, "info", "worker", f"task {_short(task_id)}: {verb} {kind} agent {who}")
         self.futures.append(self.pool.submit(self._safe, agent_id, task_id, resume))
 
     def _safe(self, agent_id: UUID, task_id: UUID, resume: bool) -> None:
@@ -119,7 +126,8 @@ class Worker:
                 result = self.runner.run(agent, task, control, resume=resume)
             self._apply(agent_id, task_id, result)
         except Exception as exc:
-            log.exception("agent %s failed task %s", agent_id, task_id)
+            note(self.store, "error", "worker", f"task {_short(task_id)}: {type(exc).__name__}: {exc}")
+            log.exception("agent %s failed task %s", agent_id, task_id, extra={"farmlog": True})
             self.store.finish_task(task_id, status=TaskStatus.FAILED, output={"partial": True}, error=str(exc))
             self.manager.settle(agent_id)
         finally:
@@ -127,6 +135,9 @@ class Worker:
                 self.local.discard(task_id)
 
     def _apply(self, agent_id: UUID, task_id: UUID, result: RunResult) -> None:
+        level = "info" if result.status == "succeeded" else "error" if result.status == "failed" else "warn"
+        detail = f" {result.error}" if result.error else ""
+        note(self.store, level, "worker", f"task {_short(task_id)}: {result.status}{detail}")
         task = self.store.get_task(task_id)
         output = result.output or (task.output if task else {})
         if result.status == "succeeded":
@@ -166,6 +177,10 @@ class Worker:
         self._reap()
 
 
+def _short(value) -> str:
+    return str(value).split("-", 1)[0]
+
+
 def run_forever(worker: Worker, poll_interval: float) -> None:
     import time
 
@@ -173,8 +188,9 @@ def run_forever(worker: Worker, poll_interval: float) -> None:
     while True:
         try:
             did = worker.tick()
-        except Exception:
-            log.exception("worker tick failed")
+        except Exception as exc:
+            note(worker.store, "error", "worker", f"tick failed: {type(exc).__name__}: {exc}")
+            log.exception("worker tick failed", extra={"farmlog": True})
             did = 0
         if did == 0:
             time.sleep(poll_interval)

@@ -257,14 +257,20 @@ fieldset.card legend { font-weight: 650; padding: 0 4px; }
 .nested { margin-top: 10px; padding-left: 12px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
 .pre { white-space: pre-wrap; margin: 8px 0 0; line-height: 1.45; }
 .finding { padding-top: 8px; border-top: 1px solid var(--line); }
-.log-head, .log-row {
+.log-tail { max-height: calc(100dvh - 220px); overflow: auto; }
+.log-line {
   display: grid;
-  grid-template-columns: 11rem 9rem minmax(8rem, 0.8fr) minmax(10rem, 1.2fr);
+  grid-template-columns: 10.5rem 3.2rem 6.5rem minmax(0, 1fr);
   gap: 8px;
-  align-items: start;
+  font-family: "Cascadia Code", "Source Code Pro", ui-monospace, monospace;
+  font-size: 12.5px;
+  line-height: 1.45;
+  padding: 2px 0;
 }
-.log-head { color: var(--muted); font-size: 12px; }
-.log-row { padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.log-line .log-time { color: var(--muted); }
+.log-line.warn { color: var(--warn); }
+.log-line.error { color: var(--danger); }
+.log-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .workspace.chat-mode { height: 100dvh; padding: 12px; }
 .chat-layout { height: 100%; min-height: 0; display: grid; grid-template-columns: 280px 1fr; gap: 12px; }
 .chat-rail, .chat-main { background: var(--card); border: 1px solid var(--line); border-radius: 16px; min-height: 0; }
@@ -298,8 +304,7 @@ fieldset.card legend { font-weight: 650; padding: 0 4px; }
   .split { grid-template-columns: 1fr; }
   .stat-grid { grid-template-columns: 1fr 1fr; }
   .chat-layout { grid-template-columns: 1fr; }
-  .log-head { display: none; }
-  .log-row { grid-template-columns: 1fr; }
+  .log-line { grid-template-columns: 1fr; }
   .chat-rail { max-height: 240px; }
   .workspace { padding: 18px 14px 36px; }
   .workspace.chat-mode { height: auto; }

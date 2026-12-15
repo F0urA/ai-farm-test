@@ -61,6 +61,9 @@ def test_panel_login_serves_the_form_and_checks_the_token(tmp_path):
     assert "Новая задача" in operate.text
     assert "По задачам" in operate.text
     assert "Смена пароля" in operate.text
+    assert "/api/v1/logs?limit=1000" in operate.text
+    assert "Живой журнал фермы" in operate.text
+    assert "Действия панели" not in operate.text
     assert "subprocess" not in operate.text
     overview = client.get("/panel/overview.js")
     assert overview.status_code == 200

@@ -14,6 +14,8 @@ const FINDING_STATUS = {
 let operateTimer = 0;
 let operateSeq = 0;
 let logQuery = "";
+let logLevel = "all";
+let logFollow = true;
 let logRows = [];
 
 function stopOperate() {
@@ -21,7 +23,7 @@ function stopOperate() {
   operateTimer = 0;
 }
 
-function armOperate(route, draw) {
+function armOperate(route, draw, wait) {
   stopOperate();
   operateTimer = setInterval(() => {
     if (document.hidden || currentRoute() !== route) {
@@ -30,7 +32,7 @@ function armOperate(route, draw) {
     }
     if (document.querySelector(".sheet")) return;
     draw();
-  }, 5000);
+  }, wait || 5000);
 }
 
 function applyTheme(mode) {
@@ -409,60 +411,83 @@ function flatFindings(tasks, services, findings) {
 }
 
 function logBlob(row) {
-  return [stamp(row.created_at), row.action, row.entity_type, row.entity_id, detailText(row.detail)].join(" ").toLowerCase();
-}
-
-function detailText(detail) {
-  if (!detail || typeof detail !== "object") return "";
-  return Object.entries(detail).map(([key, value]) => key + ": " + value).join(", ");
+  return [stamp(row.created_at), row.level, row.tag, row.text].join(" ").toLowerCase();
 }
 
 function paintLogs(rows) {
-  const list = document.querySelector("#log-list");
-  if (!list) return;
+  const list = document.querySelector("#log-lines");
+  const box = document.querySelector("#log-list");
+  if (!list || !box) return;
   const query = logQuery.trim().toLowerCase();
-  const shown = rows.filter((row) => !query || logBlob(row).includes(query));
-  const head = el("div", { class: "log-head" }, [
-    el("span", {}, ["Время"]),
-    el("span", {}, ["Действие"]),
-    el("span", {}, ["Объект"]),
-    el("span", {}, ["Подробность"]),
-  ]);
-  const body = shown.length
-    ? shown.map((row) => el("div", { class: "log-row" }, [
-        el("span", {}, [stamp(row.created_at)]),
-        el("span", {}, [row.action || ""]),
-        el("span", {}, [[row.entity_type, row.entity_id].filter(Boolean).join(" ")]),
-        el("span", {}, [detailText(row.detail)]),
+  const shown = rows.filter((row) => {
+    if (logLevel !== "all" && row.level !== logLevel) return false;
+    return !query || logBlob(row).includes(query);
+  });
+  list.replaceChildren(...(shown.length
+    ? shown.map((row) => el("div", { class: "log-line " + (row.level || "info") }, [
+        el("span", { class: "log-time" }, [stamp(row.created_at)]),
+        el("span", {}, [row.level || ""]),
+        el("span", {}, [row.tag || ""]),
+        el("span", { class: "log-text" }, [row.text || ""]),
       ]))
-    : [el("p", { class: "meta" }, [query ? "Ничего не найдено." : "Записей пока нет."])];
-  list.replaceChildren(head, ...body);
+    : [el("p", { class: "meta" }, [query || logLevel !== "all" ? "Ничего не найдено." : "Журнал пуст. Строки появятся, когда ферма начнёт работу."])]));
+  if (logFollow) box.scrollTop = box.scrollHeight;
 }
 
 async function renderLogs(quiet) {
   const seq = ++operateSeq;
   if (!quiet) workspace.replaceChildren(el("p", { class: "lede" }, ["Загрузка журнала…"]));
-  const result = await api("/api/v1/audit");
+  const result = await api("/api/v1/logs?limit=1000");
   if (seq !== operateSeq || currentRoute() !== "logs") return;
   if (!result.ok) {
     workspace.replaceChildren(el("p", { class: "error" }, [result.error]));
     return;
   }
   logRows = result.body || [];
-  if (!(quiet && document.querySelector("#log-list"))) {
-    const search = el("input", { id: "log-search", type: "search", value: logQuery, placeholder: "Поиск по журналу" });
+  if (!(quiet && document.querySelector("#log-lines"))) {
+    const search = el("input", { id: "log-search", type: "search", value: logQuery, placeholder: "Фильтр по тексту или метке" });
     search.addEventListener("input", () => {
       logQuery = search.value;
       paintLogs(logRows);
     });
+    const levels = el("div", { class: "tabs", role: "tablist" }, ["all", "info", "warn", "error"].map((level) =>
+      el("button", {
+        type: "button",
+        class: "ghost",
+        role: "tab",
+        "aria-selected": logLevel === level ? "true" : "false",
+        onclick: () => {
+          logLevel = level;
+          for (const button of levels.querySelectorAll("button")) {
+            button.setAttribute("aria-selected", button.dataset.level === level ? "true" : "false");
+          }
+          paintLogs(logRows);
+        },
+      }, [level === "all" ? "Все" : level])
+    ));
+    for (const [button, level] of [...levels.querySelectorAll("button")].map((button, index) => [button, ["all", "info", "warn", "error"][index]])) {
+      button.dataset.level = level;
+    }
+    const follow = el("button", { class: "ghost", type: "button" }, [logFollow ? "Пауза" : "Вниз"]);
+    follow.addEventListener("click", () => {
+      logFollow = !logFollow;
+      follow.textContent = logFollow ? "Пауза" : "Вниз";
+      if (logFollow) paintLogs(logRows);
+    });
+    const box = el("section", { id: "log-list", class: "card log-tail" }, [el("div", { id: "log-lines" })]);
+    box.addEventListener("scroll", () => {
+      const nearEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+      logFollow = nearEnd;
+      follow.textContent = logFollow ? "Пауза" : "Вниз";
+    });
     workspace.replaceChildren(el("div", { class: "stack" }, [
-      pageHeader("Журнал", "Действия панели. Записи не удаляются.", []),
-      field("Поиск", search),
-      el("section", { id: "log-list", class: "card" }),
+      pageHeader("Журнал", "Живой журнал фермы: задачи, модель, инструменты, ошибки.", [follow]),
+      el("div", { class: "actions" }, [search, levels]),
+      box,
     ]));
   }
   paintLogs(logRows);
-  armOperate("logs", () => renderLogs(true));
+  armOperate("logs", () => renderLogs(true), 2000);
 }
 
 async function renderSettings() {

@@ -177,6 +177,17 @@ CREATE TABLE IF NOT EXISTS audit_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS runtime_logs (
+    id UUID PRIMARY KEY,
+    level TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT runtime_logs_level_chk CHECK (level IN ('info', 'warn', 'error'))
+);
+
+CREATE INDEX IF NOT EXISTS runtime_logs_created_idx ON runtime_logs (created_at, id);
+
 CREATE TABLE IF NOT EXISTS control_flags (
     key TEXT PRIMARY KEY,
     value JSONB NOT NULL,

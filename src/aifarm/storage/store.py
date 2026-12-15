@@ -103,7 +103,7 @@ class FarmStore:
             conn.execute(
                 """
                 TRUNCATE conversation_messages, conversations,
-                         budget_ledger, audit_events, approvals, artifacts, patches,
+                         budget_ledger, audit_events, runtime_logs, approvals, artifacts, patches,
                          findings, task_dependencies, tasks, agent_config_versions,
                          agent_skills, agents, skills, panel_records, services, farm_profiles, control_flags
                 RESTART IDENTITY CASCADE
@@ -157,6 +157,33 @@ class FarmStore:
                 """
                 SELECT id, actor, action, entity_type, entity_id, detail, created_at
                 FROM audit_events ORDER BY created_at DESC LIMIT %s
+                """,
+                (limit,),
+            ).fetchall()
+        return list(rows)
+
+    def append_log(self, level: str, tag: str, text: str) -> None:
+        with self.tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO runtime_logs (id, level, tag, text)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (uuid4(), level, tag, text),
+            )
+
+    def list_logs(self, limit: int = 1000) -> list[dict]:
+        with self.tx() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, level, tag, text, created_at
+                FROM (
+                    SELECT id, level, tag, text, created_at
+                    FROM runtime_logs
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT %s
+                ) recent
+                ORDER BY created_at ASC, id ASC
                 """,
                 (limit,),
             ).fetchall()
